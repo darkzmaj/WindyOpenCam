@@ -215,7 +215,7 @@ mod svc {
                 });
                 if let Some(cal) = cal {
                     c.mode = Mode::Enforce;
-                    c.presence.rear_skin_max = cal.rear_skin_max.unwrap_or(0.0);
+                    c.presence.rear_threshold = cal.rear_threshold.unwrap_or(0.0);
                     // keep calibrated threshold
                 }
                 c

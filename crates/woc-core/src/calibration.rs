@@ -18,8 +18,60 @@ pub struct Calibration {
     pub seat_roi: [f32; 4],
     /// Per-block colour distance that counts as "changed".
     pub block_delta: f32,
-    /// Derived rear-facing skin threshold, if the calibration separated it.
-    pub rear_skin_max: Option<f32>,
+    /// Derived rear-facing threshold, if the calibration separated it.
+    pub rear_threshold: Option<f32>,
+    /// Which rear-facing signal the threshold applies to.
+    #[serde(default)]
+    pub rear_feature: Option<RearFeature>,
+}
+
+/// Signals measured when no confident face is visible but someone is seated.
+/// Each is scaled so that LOWER means "more like the back of a head".
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RearFeature {
+    /// Skin-coloured fraction of the last head box.
+    Skin,
+    /// Best weak face-detector score near the last head box.
+    WeakFace,
+    /// 1 - |yaw|/90 of the last face seen before it disappeared
+    /// (turning around passes through full profile first).
+    ExitYaw,
+}
+
+pub const REAR_FEATURES: [RearFeature; 3] = [
+    RearFeature::Skin,
+    RearFeature::WeakFace,
+    RearFeature::ExitYaw,
+];
+
+impl RearFeature {
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Margin (away low tail minus rear high tail) and threshold for one signal.
+pub fn rear_margin(looking_away: &[f32], rear: &[f32]) -> Option<(f32, f32)> {
+    let rear_hi = percentile(rear, 0.95)?;
+    let t = derive_rear_threshold(looking_away, rear).ok()?;
+    let away_lo = percentile(looking_away, 0.05).unwrap_or(1.0);
+    Some((away_lo - rear_hi, t))
+}
+
+/// Picks the signal that best separates rear-facing from looking away.
+/// Samples are `[skin, weak_face, exit_yaw]` triples.
+pub fn select_rear_feature(
+    looking_away: &[[f32; 3]],
+    rear: &[[f32; 3]],
+) -> Result<(RearFeature, f32), String> {
+    let col = |v: &[[f32; 3]], i: usize| v.iter().map(|x| x[i]).collect::<Vec<f32>>();
+    REAR_FEATURES
+        .iter()
+        .filter_map(|&f| rear_margin(&col(looking_away, f.index()), &col(rear, f.index())).map(|(m, t)| (f, m, t)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(f, _, t)| (f, t))
+        .ok_or_else(|| "no signal separates rear-facing from looking away; rear detection will rely on the uncertainty timeout".into())
 }
 
 impl Calibration {
@@ -178,7 +230,8 @@ mod tests {
             background: vec![[100.0, 128.0, 128.0]; 48],
             seat_roi: [0.25, 0.0, 0.5, 1.0],
             block_delta: 12.0,
-            rear_skin_max: None,
+            rear_threshold: None,
+            rear_feature: None,
         }
     }
 
@@ -223,6 +276,18 @@ mod tests {
         assert!(derive_rear_threshold(&[0.05, 0.3], &[0.04, 0.06]).is_err());
         assert!(derive_rear_threshold(&[0.3], &[]).is_err());
         assert!(derive_rear_threshold(&[], &[0.03]).is_ok());
+    }
+
+    #[test]
+    fn selects_the_separating_signal() {
+        // Skin overlaps (hair counted as skin), exit yaw separates cleanly.
+        let away = vec![[0.08, 0.4, 0.9], [0.3, 0.5, 0.85], [0.1, 0.3, 0.95]];
+        let rear = vec![[0.27, 0.0, 0.2], [0.2, 0.05, 0.25], [0.25, 0.0, 0.15]];
+        let (f, t) = select_rear_feature(&away, &rear).unwrap();
+        assert!(f == RearFeature::ExitYaw || f == RearFeature::WeakFace);
+        assert!(t > 0.0 && t < 0.9);
+        let same = vec![[0.5, 0.5, 0.5]; 3];
+        assert!(select_rear_feature(&same, &same).is_err());
     }
 
     #[test]

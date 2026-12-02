@@ -9,13 +9,15 @@ use woc_core::config::Config;
 use woc_core::identity::best_similarity;
 use woc_core::presence::{Assessment, FaceObs, Observation, PresenceMonitor};
 use woc_core::secrets::ServiceSecrets;
-use woc_vision::{block_grid, estimate_pose, skin_ratio, Detector, Recognizer, RgbImage};
+use woc_vision::{block_grid, estimate_pose, skin_ratio, Detector, Face, Recognizer, RgbImage};
 
 pub const DETECT_W: u32 = 320;
 pub const DETECT_H: u32 = 240;
 /// Minimum interval between embeddings (per frame), to bound CPU.
 const EMBED_INTERVAL_MS: u64 = 500;
 const MAX_FACES: usize = 3;
+/// Detector threshold for weak (rear-evidence) responses; confident faces use min_face_score.
+const WEAK_SCORE: f32 = 0.05;
 
 pub struct Pipeline {
     det: Detector,
@@ -24,6 +26,8 @@ pub struct Pipeline {
     cal: Option<Calibration>,
     pub monitor: PresenceMonitor,
     last_head: Option<[f32; 4]>,
+    /// |yaw| of the last confident face (exit angle when it disappears).
+    last_yaw: Option<f32>,
     last_embed_ms: Option<u64>,
 }
 
@@ -62,6 +66,7 @@ impl Pipeline {
             cal,
             monitor,
             last_head: None,
+            last_yaw: None,
             last_embed_ms: None,
         })
     }
@@ -79,6 +84,54 @@ impl Pipeline {
         &self.rec
     }
 
+    /// Detects faces and, when none is confident, measures the rear-facing
+    /// signals `[skin, weak_face, exit_yaw]` (lower = more rear-like).
+    /// Tracks the last head box and exit angle across frames.
+    pub fn frame_features(
+        &mut self,
+        img: &RgbImage,
+        min_score: f32,
+    ) -> Result<(Vec<Face>, Option<[f32; 3]>)> {
+        let all = self.det.detect(img, WEAK_SCORE.min(min_score))?;
+        let (mut strong, weak): (Vec<Face>, Vec<Face>) =
+            all.into_iter().partition(|f| f.score >= min_score);
+        strong.sort_by(|a, b| b.score.total_cmp(&a.score));
+        strong.truncate(MAX_FACES);
+        let (fw, fh) = (img.width as f32, img.height as f32);
+        if let Some(f) = strong
+            .iter()
+            .max_by(|a, b| (a.bbox[2] * a.bbox[3]).total_cmp(&(b.bbox[2] * b.bbox[3])))
+        {
+            self.last_head = Some([
+                f.bbox[0] / fw,
+                f.bbox[1] / fh,
+                f.bbox[2] / fw,
+                f.bbox[3] / fh,
+            ]);
+            self.last_yaw = Some(estimate_pose(f).yaw.abs());
+            return Ok((strong, None));
+        }
+        let Some(b) = self.last_head else {
+            return Ok((strong, None));
+        };
+        let skin = skin_ratio(img, [b[0] * fw, b[1] * fh, b[2] * fw, b[3] * fh]);
+        // Weak responses whose centre lies within 1.5 head-widths of the last head.
+        let (hx, hy) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
+        let weak_face = weak
+            .iter()
+            .filter(|f| {
+                let (cx, cy) = (
+                    (f.bbox[0] + f.bbox[2] / 2.0) / fw,
+                    (f.bbox[1] + f.bbox[3] / 2.0) / fh,
+                );
+                (cx - hx).abs() <= 1.5 * b[2] && (cy - hy).abs() <= 1.5 * b[3]
+            })
+            .map(|f| f.score)
+            .fold(0.0f32, f32::max);
+        let exit_yaw = 1.0 - (self.last_yaw.unwrap_or(0.0) / 90.0).clamp(0.0, 1.0);
+        Ok((strong, Some([skin, weak_face, exit_yaw])))
+    }
+
     /// Analyses one frame (packed RGB8). `camera_ok=false` frames carry no data.
     pub fn observe(
         &mut self,
@@ -93,7 +146,7 @@ impl Pipeline {
             height: h,
             data: rgb,
         };
-        let mut faces = match self.det.detect(&img, cfg.recognition.min_face_score) {
+        let (faces, rear_feats) = match self.frame_features(&img, cfg.recognition.min_face_score) {
             Ok(f) => f,
             Err(_) => {
                 return (
@@ -106,8 +159,6 @@ impl Pipeline {
                 )
             }
         };
-        faces.sort_by(|a, b| b.score.total_cmp(&a.score));
-        faces.truncate(MAX_FACES);
         let embed_due = !self.templates.is_empty()
             && self
                 .last_embed_ms
@@ -161,17 +212,17 @@ impl Pipeline {
         if embedded {
             self.last_embed_ms = Some(t_ms);
         }
-        if let Some(largest) = obs_faces
-            .iter()
-            .max_by(|a, b| (a.bbox[2] * a.bbox[3]).total_cmp(&(b.bbox[2] * b.bbox[3])))
-        {
-            self.last_head = Some(largest.bbox);
-        }
-        let head_skin_ratio = if obs_faces.is_empty() {
-            self.last_head
-                .map(|b| skin_ratio(&img, [b[0] * fw, b[1] * fh, b[2] * fw, b[3] * fh]))
-        } else {
-            None
+        // Rear-facing uses only the signal calibration found to separate;
+        // without one, rear detection is off (uncertainty timeout applies).
+        let rear_evidence = match (&self.cal, rear_feats) {
+            (
+                Some(Calibration {
+                    rear_feature: Some(f),
+                    ..
+                }),
+                Some(v),
+            ) => Some(v[f.index()]),
+            _ => None,
         };
         // Without calibration the empty-seat model is unknown: report present
         // (absence detection disabled) rather than risk false locks.
@@ -185,7 +236,7 @@ impl Pipeline {
                 camera_ok: true,
                 faces: obs_faces,
                 body_presence,
-                head_skin_ratio,
+                rear_evidence,
             },
             details,
         )
@@ -195,6 +246,7 @@ impl Pipeline {
         let a = self.monitor.step(o);
         if o.faces.is_empty() && !a.body_present {
             self.last_head = None;
+            self.last_yaw = None;
         }
         a
     }

@@ -37,7 +37,7 @@ pub struct Observation {
     /// 0..1 fraction of the seat region that differs from the empty-seat model.
     pub body_presence: f32,
     /// Skin fraction in the last known head region; `None` if unknown.
-    pub head_skin_ratio: Option<f32>,
+    pub rear_evidence: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -358,10 +358,10 @@ impl PresenceMonitor {
         }
         self.absent_since = None;
         let unverified = Self::held(&mut self.unverified_since, t);
-        // rear_skin_max <= 0 disables rear detection (calibration could not separate it).
-        if p.rear_skin_max > 0.0
-            && o.head_skin_ratio
-                .is_some_and(|s| s.is_finite() && s <= p.rear_skin_max)
+        // rear_threshold <= 0 disables rear detection (calibration could not separate it).
+        if p.rear_threshold > 0.0
+            && o.rear_evidence
+                .is_some_and(|s| s.is_finite() && s <= p.rear_threshold)
         {
             let held = Self::held(&mut self.rear_since, t);
             let lock = if held >= p.rear_confirm_ms {
@@ -402,7 +402,7 @@ mod tests {
             camera_ok: true,
             faces,
             body_presence: body,
-            head_skin_ratio: skin,
+            rear_evidence: skin,
         }
     }
     /// Runs frames every 200 ms from `from` to `to`; returns the first lock.
@@ -701,7 +701,7 @@ mod tests {
     #[test]
     fn rear_detection_can_be_disabled() {
         let mut c = Config::default();
-        c.presence.rear_skin_max = 0.0;
+        c.presence.rear_threshold = 0.0;
         let mut m = PresenceMonitor::new(c);
         m.step(&obs(0, vec![face(Some(0.8), 0.0)], 0.6, None));
         assert_eq!(

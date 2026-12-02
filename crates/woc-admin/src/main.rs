@@ -93,7 +93,7 @@ mod admin {
     use anyhow::{bail, ensure, Context, Result};
     use std::io::{BufRead, Write};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-    use woc_core::calibration::{derive_rear_threshold, seat_roi_from_faces, Calibration};
+    use woc_core::calibration::{seat_roi_from_faces, select_rear_feature, Calibration};
     use woc_core::config::{Config, Mode};
     use woc_core::identity::check_enrollment;
     use woc_core::launch::StartupApp;
@@ -101,7 +101,7 @@ mod admin {
     use woc_core::{hex, recovery, totp, unhex};
     use woc_service::pipeline::Pipeline;
     use woc_service::store;
-    use woc_vision::{block_grid, estimate_pose, skin_ratio, RgbImage};
+    use woc_vision::{block_grid, estimate_pose, RgbImage};
     use woc_win::capture::Camera;
 
     const USAGE: &str = "woc-admin <command>
@@ -413,7 +413,7 @@ mod admin {
                 t,
                 format!("{:?}", a.state),
                 o.body_presence,
-                o.head_skin_ratio.map_or("-".into(), |v| format!("{v:.2}")),
+                o.rear_evidence.map_or("-".into(), |v| format!("{v:.2}")),
                 a.held_ms,
                 faces.join(" "),
                 a.lock
@@ -473,6 +473,24 @@ mod admin {
         Ok(())
     }
 
+    /// Median of each rear signal [skin, weak face, exit yaw] for display.
+    fn summary(v: &[[f32; 3]]) -> String {
+        if v.is_empty() {
+            return String::new();
+        }
+        let med = |i: usize| {
+            let mut c: Vec<f32> = v.iter().map(|x| x[i]).collect();
+            c.sort_by(|a, b| a.total_cmp(b));
+            c[c.len() / 2]
+        };
+        format!(
+            "; no-face medians: skin {:.2}, weak-face {:.2}, exit-yaw {:.2}",
+            med(0),
+            med(1),
+            med(2)
+        )
+    }
+
     fn calibrate() -> Result<()> {
         let _pause = ServicePause::new();
         let mut s = service_secrets()?;
@@ -484,7 +502,7 @@ mod admin {
             println!("Pinning camera: {}", cam.name);
             cfg.camera.device = Some(cam.symbolic_link.clone());
         }
-        let p = Pipeline::load(&store::models_dir(), cfg.clone(), None)?;
+        let mut p = Pipeline::load(&store::models_dir(), cfg.clone(), None)?;
         let (cols, rows) = (16u32, 12u32);
         let detect = |rgb: &[u8], w, h| {
             p.detector()
@@ -560,14 +578,14 @@ mod admin {
         })?;
         let seat_roi = seat_roi_from_faces(&boxes)
             .context("no face detected while seated; check lighting and camera")?;
-        let head = boxes.last().copied().unwrap_or(seat_roi);
         let mut cal = Calibration {
             grid_cols: cols,
             grid_rows: rows,
             background,
             seat_roi,
             block_delta: 12.0,
-            rear_skin_max: None,
+            rear_threshold: None,
+            rear_feature: None,
         };
         cal.validate().map_err(anyhow::Error::msg)?;
         let seated: Vec<f32> = seated_grids.iter().map(|g| cal.body_presence(g)).collect();
@@ -587,87 +605,73 @@ mod admin {
             "lean FORWARD",
             "lean BACK",
         ];
-        let mut away = Vec::new();
-        let mut head_box = head;
+        // Signals are measured exactly as the service does at runtime.
+        let mut away: Vec<[f32; 3]> = Vec::new();
+        let min_score = cfg.recognition.min_face_score;
         for (i, pose) in poses.iter().enumerate() {
             countdown(
                 &format!(
-                    "STEP 3/4 ({}/{})  Stay seated and {pose}.",
+                    "STEP 3/4 ({}/{})  Face your main monitor; when recording starts, {pose} and hold it.",
                     i + 1,
                     poses.len()
                 ),
                 2,
             )?;
             let (mut frames, mut with_face) = (0, 0);
-            capture(&cfg, 4, |rgb, w, h, _| {
+            let mut feats: Vec<[f32; 3]> = Vec::new();
+            capture(&cfg, 5, |rgb, w, h, _| {
                 frames += 1;
-                let f = detect(rgb, w, h);
-                if let Some(b) = f.first() {
-                    with_face += 1;
-                    head_box = [
-                        b.bbox[0] / w as f32,
-                        b.bbox[1] / h as f32,
-                        b.bbox[2] / w as f32,
-                        b.bbox[3] / h as f32,
-                    ];
-                } else {
-                    let (fw, fh) = (w as f32, h as f32);
-                    away.push(skin_ratio(
-                        &RgbImage {
-                            width: w,
-                            height: h,
-                            data: rgb,
-                        },
-                        [
-                            head_box[0] * fw,
-                            head_box[1] * fh,
-                            head_box[2] * fw,
-                            head_box[3] * fh,
-                        ],
-                    ));
+                let img = RgbImage {
+                    width: w,
+                    height: h,
+                    data: rgb,
+                };
+                match p.frame_features(&img, min_score) {
+                    Ok((f, _)) if !f.is_empty() => with_face += 1,
+                    Ok((_, Some(v))) => feats.push(v),
+                    _ => {}
                 }
             })?;
-            println!("  face visible in {with_face}/{frames} frames");
+            println!(
+                "  face visible in {with_face}/{frames} frames{}",
+                summary(&feats)
+            );
+            away.extend(feats);
         }
 
-        countdown("STEP 4/4  Turn your whole head/chair around so the BACK of your head faces the camera.", 3)?;
-        let mut rear = Vec::new();
+        countdown("STEP 4/4  Face your main monitor; when recording starts, SLOWLY turn your head/chair fully around and stay turned.", 3)?;
+        let mut rear: Vec<[f32; 3]> = Vec::new();
         let mut rear_face_frames = 0;
-        capture(&cfg, 4, |rgb, w, h, _| {
-            if detect(rgb, w, h).is_empty() {
-                let (fw, fh) = (w as f32, h as f32);
-                rear.push(skin_ratio(
-                    &RgbImage {
-                        width: w,
-                        height: h,
-                        data: rgb,
-                    },
-                    [
-                        head_box[0] * fw,
-                        head_box[1] * fh,
-                        head_box[2] * fw,
-                        head_box[3] * fh,
-                    ],
-                ));
-            } else {
-                rear_face_frames += 1;
+        capture(&cfg, 6, |rgb, w, h, _| {
+            let img = RgbImage {
+                width: w,
+                height: h,
+                data: rgb,
+            };
+            match p.frame_features(&img, min_score) {
+                Ok((f, _)) if !f.is_empty() => rear_face_frames += 1,
+                Ok((_, Some(v))) => rear.push(v),
+                _ => {}
             }
         })?;
         println!(
-            "  rear-facing frames: {} without face, {rear_face_frames} with a face",
-            rear.len()
+            "  rear-facing frames: {} without face, {rear_face_frames} with a face{}",
+            rear.len(),
+            summary(&rear)
         );
 
-        match derive_rear_threshold(&away, &rear) {
-            Ok(t) => {
-                println!("  rear-facing skin threshold: {t:.3}");
-                cal.rear_skin_max = Some(t);
-                cfg.presence.rear_skin_max = t;
+        match select_rear_feature(&away, &rear) {
+            Ok((f, t)) => {
+                println!("  rear-facing signal: {f:?}, threshold {t:.3}");
+                cal.rear_threshold = Some(t);
+                cal.rear_feature = Some(f);
+                cfg.presence.rear_threshold = t;
             }
             Err(e) => {
                 println!("  WARNING: {e}");
-                cal.rear_skin_max = None;
-                cfg.presence.rear_skin_max = 0.0; // rear detection off; uncertainty timeout applies
+                cal.rear_threshold = None;
+                cal.rear_feature = None;
+                cfg.presence.rear_threshold = 0.0; // rear detection off; uncertainty timeout applies
             }
         }
         if seated_min <= cfg.presence.absent_exit {

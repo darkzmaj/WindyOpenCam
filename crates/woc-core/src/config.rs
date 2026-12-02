@@ -68,10 +68,10 @@ pub struct PresenceConfig {
     pub absent_enter: f32,
     /// Body-presence score above which the seat counts as occupied again (hysteresis high).
     pub absent_exit: f32,
-    /// Skin fraction in the tracked head region at or below which, with no face
-    /// visible and a body present, the head is classified as rear-facing.
-    /// Set by calibration.
-    pub rear_skin_max: f32,
+    /// Rear-evidence value (calibrated signal, see `calibration::RearFeature`)
+    /// at or below which, with no face visible and a body present, the head is
+    /// classified as rear-facing. Set by calibration; 0 disables.
+    pub rear_threshold: f32,
     /// Bounded timeout: body present, no face visible, not classified rear-facing.
     pub uncertain_max_ms: u64,
     pub camera_fail_ms: u64,
@@ -97,7 +97,7 @@ impl Default for PresenceConfig {
             absent_confirm_ms: 1000,
             absent_enter: 0.08,
             absent_exit: 0.15,
-            rear_skin_max: 0.10,
+            rear_threshold: 0.10,
             uncertain_max_ms: 120_000,
             camera_fail_ms: 5_000,
             camera_fail_policy: CameraFailPolicy::Lock,
@@ -225,8 +225,8 @@ impl Config {
             &mut e,
         );
         check(
-            unit(p.rear_skin_max),
-            "rear_skin_max must be in 0..1",
+            unit(p.rear_threshold),
+            "rear_threshold must be in 0..1",
             &mut e,
         );
         check(
