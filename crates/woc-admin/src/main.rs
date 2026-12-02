@@ -11,9 +11,80 @@ fn main() {
 
 #[cfg(windows)]
 fn main() {
-    if let Err(e) = admin::run(std::env::args().skip(1).collect()) {
+    const PAUSE: &str = "--pause-on-exit";
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let pause = args.iter().any(|a| a == PAUSE);
+    args.retain(|a| a != PAUSE);
+    let help = matches!(
+        args.first().map(String::as_str),
+        None | Some("help" | "-h" | "--help")
+    );
+    // Not elevated: relaunch through UAC in a new window instead of failing.
+    if !help && !pause && !woc_win::session::is_elevated().unwrap_or(false) {
+        match elevate::relaunch(&args, PAUSE) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("error: administrator rights are required and elevation failed: {e:#}");
+                std::process::exit(1);
+            }
+        }
+    }
+    let r = admin::run(args);
+    if let Err(e) = &r {
         eprintln!("error: {e:#}");
-        std::process::exit(1);
+    }
+    if pause {
+        // The elevated window closes on exit; keep output readable.
+        print!("\nPress Enter to close this window...");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+    std::process::exit(if r.is_ok() { 0 } else { 1 });
+}
+
+#[cfg(windows)]
+mod elevate {
+    use anyhow::{bail, Result};
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    /// Re-runs this executable with the same arguments via the UAC "runas"
+    /// verb (the user approves the prompt), waits, and returns its exit code.
+    pub fn relaunch(args: &[String], pause_flag: &str) -> Result<i32> {
+        let exe = std::env::current_exe()?;
+        let mut params: Vec<String> = args
+            .iter()
+            .map(|a| woc_win::process::quote_arg(a))
+            .collect();
+        params.push(pause_flag.to_string());
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let (file, p) = (wide(&exe.to_string_lossy()), wide(&params.join(" ")));
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS,
+            lpVerb: w!("runas"),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: PCWSTR(p.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        println!("Administrator rights needed: approve the Windows prompt; woc-admin continues in a new window.");
+        // SAFETY: info and the wide strings it points to outlive the call.
+        unsafe { ShellExecuteExW(&mut info) }?;
+        if info.hProcess.is_invalid() {
+            bail!("no process handle returned");
+        }
+        let mut code = 1u32;
+        // SAFETY: hProcess is a valid handle we own (SEE_MASK_NOCLOSEPROCESS).
+        unsafe {
+            WaitForSingleObject(info.hProcess, INFINITE);
+            let _ = GetExitCodeProcess(info.hProcess, &mut code);
+            let _ = CloseHandle(info.hProcess);
+        }
+        Ok(code as i32)
     }
 }
 
