@@ -44,7 +44,7 @@ foreach ($m in $Models.Keys) {
 
 if (Get-Service $Name -ErrorAction SilentlyContinue) { Stop-Service $Name -Force -ErrorAction SilentlyContinue }
 # Running binaries are locked by Windows; stop them so they can be replaced.
-Get-Process woc-agent, woc-gui -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process woc-agent, woc-gui, woc-admin -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 500
 New-Item -ItemType Directory -Force (Join-Path $Dest "models") | Out-Null
 Copy-Item (Join-Path $Source "woc-service.exe"), (Join-Path $Source "woc-agent.exe"), (Join-Path $Source "woc-admin.exe"), (Join-Path $Source "woc-gui.exe") $Dest -Force
