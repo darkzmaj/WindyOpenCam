@@ -236,7 +236,9 @@ pub fn association_issue(h: &HandObs, f: &AuthFace) -> Option<&'static str> {
     let fcx = fx + fw / 2.0;
     let wrist = p[lm::WRIST];
     let scale = ((wrist[0] - p[9][0]).powi(2) + (wrist[1] - p[9][1]).powi(2)).sqrt();
-    if scale < 0.35 * fh {
+    // A thumbs-up is held sideways, which foreshortens the palm: real hands
+    // measured ~0.3x face height at the same distance, so allow down to 0.18x.
+    if scale < 0.18 * fh {
         return Some("hand too small for your distance (further away than your face)");
     }
     if scale > 1.8 * fh {
@@ -745,6 +747,16 @@ mod tests {
         let mut m = AuthMachine::new(AuthConfig::default());
         m.start_session(0, 0xdead_beef);
         m
+    }
+
+    #[test]
+    fn sideways_thumbs_up_next_to_face_is_attached() {
+        // Geometry measured from a real frame: face box ~186 px tall, palm
+        // (wrist to middle knuckle) ~58 px, hand beside the face.
+        let f = AuthFace { bbox: [0.88, 0.43, 0.25, 0.29], ..face(Some(0.8), 0) };
+        let h = hand(0.68, 0.66, 0.29 * 0.31, true, false);
+        assert!(thumbs_up(&h).is_some());
+        assert_eq!(association_issue(&h, &f), None);
     }
 
     #[test]
