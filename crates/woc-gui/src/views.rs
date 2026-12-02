@@ -110,10 +110,12 @@ impl App {
             );
         }
         for h in &a.frame.hands {
-            let col = hand_color(classify_hand(h, a.frame.faces.first()));
+            let strict = self.snap.cfg.authorization.strict;
+            let col = hand_color(classify_hand(h, a.frame.faces.first(), strict));
             // Say why a hand is not attributed to the face (shown at the wrist).
             let why = match a.frame.faces.first() {
                 None => Some("face not visible while your hand is up"),
+                Some(_) if !strict => None,
                 Some(f) => woc_core::auth::association_issue(h, f),
             };
             if let Some(why) = why {
@@ -1284,9 +1286,9 @@ impl App {
         }
         ui.horizontal(|ui| {
             mark(ui, steps[1]);
-            ui.label(RichText::new("2. Show your hand: fist or open, next to your face").strong());
+            ui.label(RichText::new("2. A moment without a thumbs-up").strong());
         });
-        ui.weak("   your hand must be seen NOT doing a thumbs-up first (anti-photo check)");
+        ui.weak("   so the thumbs-up is fresh, not already held up");
         ui.horizontal(|ui| {
             mark(ui, steps[2]);
             ui.label(RichText::new("3. Give a clear thumbs-up and hold it").strong());

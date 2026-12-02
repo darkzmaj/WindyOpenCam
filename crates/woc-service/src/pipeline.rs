@@ -100,6 +100,7 @@ impl Pipeline {
             match_threshold: r.match_threshold,
             unknown_threshold: r.unknown_threshold,
             min_face_score: r.min_face_score,
+            strict: self.monitor.config().authorization.strict,
             ..AuthConfig::default()
         }
     }

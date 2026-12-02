@@ -69,6 +69,11 @@ pub struct AuthConfig {
     /// a partly hidden second person still blocks authorization.
     pub weak_face_score: f32,
     pub min_hand_score: f32,
+    /// Strict mode: hand must be attached to the face, a visible non-thumbs
+    /// hand must precede the gesture, and the hand must be tracked continuously.
+    /// Relaxed (default in the product): one owner face + a fresh thumbs-up
+    /// anywhere in view, after a moment with no thumbs-up.
+    pub strict: bool,
     /// Consecutive verified-face frames before the gesture phase starts.
     pub face_frames: u32,
     /// A no-thumbs-up baseline of at least this long must precede the gesture.
@@ -97,6 +102,7 @@ impl Default for AuthConfig {
             min_face_score: 0.8,
             weak_face_score: 0.35,
             min_hand_score: 0.7,
+            strict: true,
             face_frames: 3,
             baseline_ms: 600,
             baseline_hand_frames: 3,
@@ -488,7 +494,7 @@ impl AuthMachine {
             .iter()
             .filter(|h| h.score >= self.cfg.min_hand_score)
         {
-            if !hand_belongs_to(h, face) {
+            if self.cfg.strict && !hand_belongs_to(h, face) {
                 self.gesture_frames = 0;
                 self.confirm_started_ms = None;
                 self.baseline_hand_count = 0;
@@ -546,8 +552,9 @@ impl AuthMachine {
                     Some((_, _, false)) => self.baseline_hand_count += 1,
                     Some((_, _, true)) => {
                         let ready = t.saturating_sub(since) >= self.cfg.baseline_ms
-                            && self.baseline_hand_count >= self.cfg.baseline_hand_frames;
-                        if ready && prev_wrist.is_some() && continuous {
+                            && (!self.cfg.strict
+                                || self.baseline_hand_count >= self.cfg.baseline_hand_frames);
+                        if ready && (!self.cfg.strict || (prev_wrist.is_some() && continuous)) {
                             self.phase = Phase::Confirming;
                             self.gesture_frames = 1;
                             self.confirm_started_ms = Some(t);
@@ -567,7 +574,7 @@ impl AuthMachine {
                 }
             }
             Phase::Confirming => {
-                if !own_thumb || !continuous {
+                if !own_thumb || (self.cfg.strict && !continuous) {
                     self.phase = Phase::Baseline;
                     self.baseline_since = Some(t);
                     self.baseline_hand_count = 0;
@@ -753,7 +760,10 @@ mod tests {
     fn sideways_thumbs_up_next_to_face_is_attached() {
         // Geometry measured from a real frame: face box ~186 px tall, palm
         // (wrist to middle knuckle) ~58 px, hand beside the face.
-        let f = AuthFace { bbox: [0.88, 0.43, 0.25, 0.29], ..face(Some(0.8), 0) };
+        let f = AuthFace {
+            bbox: [0.88, 0.43, 0.25, 0.29],
+            ..face(Some(0.8), 0)
+        };
         let h = hand(0.68, 0.66, 0.29 * 0.31, true, false);
         assert!(thumbs_up(&h).is_some());
         assert_eq!(association_issue(&h, &f), None);
@@ -1071,5 +1081,75 @@ mod tests {
             auth |= m.step(&frame(t, vec![face(sim, t)], hands)).authorized;
         }
         assert!(!auth);
+    }
+
+    // --- Relaxed (product default) mode ---
+
+    fn relaxed() -> AuthMachine {
+        let mut m = AuthMachine::new(AuthConfig {
+            strict: false,
+            ..AuthConfig::default()
+        });
+        m.start_session(0, 7);
+        m
+    }
+
+    #[test]
+    fn relaxed_thumbs_up_anywhere_after_no_hand_authorizes() {
+        let mut m = relaxed();
+        let far_up = hand(0.15, 0.6, 0.12, true, false); // not next to the face
+        let mut hit = None;
+        for t in (0..10_000).step_by(200) {
+            let sim = if (t / 200) % 2 == 0 { Some(0.8) } else { None };
+            let hands = if t >= 2_000 {
+                vec![far_up.clone()]
+            } else {
+                vec![]
+            };
+            if m.step(&frame(t, vec![face(sim, t)], hands)).authorized {
+                hit = Some(t);
+                break;
+            }
+        }
+        assert!(hit.is_some());
+    }
+
+    #[test]
+    fn relaxed_still_needs_fresh_gesture_owner_face_and_single_person() {
+        // Thumbs-up held from the start: never.
+        let mut m = relaxed();
+        for t in (0..10_000).step_by(200) {
+            assert!(
+                !m.step(&frame(t, vec![face(Some(0.8), t)], vec![own_hand(true)]))
+                    .authorized
+            );
+        }
+        // Wrong face: never.
+        let mut m = relaxed();
+        for t in (0..10_000).step_by(200) {
+            assert!(
+                !m.step(&frame(
+                    t,
+                    vec![face(Some(0.1), t)],
+                    vec![own_hand(t > 2_000)]
+                ))
+                .authorized
+            );
+        }
+        // Second face visible: never.
+        let mut m = relaxed();
+        let other = AuthFace {
+            bbox: [0.05, 0.2, 0.15, 0.2],
+            score: 0.5,
+            ..face(None, 0)
+        };
+        for t in (0..10_000).step_by(200) {
+            let s = m.step(&frame(
+                t,
+                vec![face(Some(0.8), t), other.clone()],
+                vec![own_hand(t > 2_000)],
+            ));
+            assert!(!s.authorized);
+        }
     }
 }

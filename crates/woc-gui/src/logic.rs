@@ -232,8 +232,8 @@ pub fn phase_hint(p: AuthPhase) -> &'static str {
     match p {
         AuthPhase::Inactive => "Press Start test to simulate a locked session.",
         AuthPhase::WaitingForFace => "Look straight at the camera so your face can be verified.",
-        AuthPhase::NeedRelease => "Show a fist or open hand first, then turn it into a thumbs-up.",
-        AuthPhase::Baseline => "Face verified. Raise your hand next to your face as a FIST or OPEN hand (not a thumbs-up yet).",
+        AuthPhase::NeedRelease => "Drop the thumbs-up for a moment, then give a fresh one.",
+        AuthPhase::Baseline => "Face verified. Now give a thumbs-up and hold it for a second.",
         AuthPhase::Confirming => "Hold the thumbs-up steady.",
         AuthPhase::Authorized => "Authorized.",
     }
@@ -248,10 +248,10 @@ pub enum HandClass {
     Other,
 }
 
-pub fn classify_hand(h: &HandObs, face: Option<&AuthFace>) -> HandClass {
+pub fn classify_hand(h: &HandObs, face: Option<&AuthFace>, strict: bool) -> HandClass {
     match (thumbs_up(h), face) {
         (Some(c), Some(f)) if c >= 0.5 => {
-            if hand_belongs_to(h, f) {
+            if !strict || hand_belongs_to(h, f) {
                 HandClass::Attached
             } else {
                 HandClass::Detached
@@ -730,12 +730,12 @@ mod tests {
         let f = auth_face();
         let near = hand(true, [0.6, 0.6]);
         assert!(thumbs_up(&near).is_some(), "fixture must be a thumbs-up");
-        assert_eq!(classify_hand(&near, Some(&f)), HandClass::Attached);
+        assert_eq!(classify_hand(&near, Some(&f), true), HandClass::Attached);
         // Far to the side: a thumbs-up that does not belong to this face.
         let far = hand(true, [1.2, 0.6]);
-        assert_eq!(classify_hand(&far, Some(&f)), HandClass::Detached);
+        assert_eq!(classify_hand(&far, Some(&f), true), HandClass::Detached);
         assert_eq!(
-            classify_hand(&hand(false, [0.6, 0.6]), Some(&f)),
+            classify_hand(&hand(false, [0.6, 0.6]), Some(&f), true),
             HandClass::Other
         );
         assert_ne!(
@@ -756,7 +756,7 @@ mod tests {
         assert_eq!(auth_steps(AuthPhase::Confirming), [Done, Done, Active]);
         assert_eq!(auth_steps(AuthPhase::Authorized), [Done; 3]);
         assert!(hold_text(Hold::ForeignHand).contains("not attached"));
-        assert!(phase_hint(AuthPhase::NeedRelease).contains("fist or open hand"));
+        assert!(phase_hint(AuthPhase::NeedRelease).contains("fresh one"));
         assert_eq!(hold_text(Hold::None), "");
         assert_eq!(
             auth_face_color(&auth_face(), 0.45),

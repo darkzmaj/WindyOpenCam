@@ -162,6 +162,10 @@ pub struct AuthorizationConfig {
     /// Run the thumbs-up authorization pipeline while Windows is locked
     /// (camera stays on while locked). Diagnostic only: it never unlocks.
     pub enabled: bool,
+    /// Strict mode: the thumbs-up hand must be next to the verified face and
+    /// be seen as a fist/open hand first (stronger against accomplices and
+    /// photos, but fussier). Off: owner's face + a fresh thumbs-up anywhere.
+    pub strict: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
