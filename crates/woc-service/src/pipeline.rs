@@ -4,11 +4,13 @@
 
 use anyhow::{Context, Result};
 use std::path::Path;
+use woc_core::auth::{AuthConfig, AuthFace, AuthFrame, HandObs};
 use woc_core::calibration::Calibration;
 use woc_core::config::Config;
 use woc_core::identity::best_similarity;
 use woc_core::presence::{Assessment, FaceObs, Observation, PresenceMonitor};
 use woc_core::secrets::ServiceSecrets;
+use woc_vision::hand::{Hand, HandDetector};
 use woc_vision::{block_grid, estimate_pose, skin_ratio, Detector, Face, Recognizer, RgbImage};
 
 pub const DETECT_W: u32 = 320;
@@ -22,6 +24,8 @@ const WEAK_SCORE: f32 = 0.05;
 pub struct Pipeline {
     det: Detector,
     rec: Recognizer,
+    /// Hand landmarks; loaded only if the model files are present.
+    hand: Option<HandDetector>,
     templates: Vec<Vec<f32>>,
     cal: Option<Calibration>,
     pub monitor: PresenceMonitor,
@@ -29,6 +33,7 @@ pub struct Pipeline {
     /// |yaw| of the last confident face (exit angle when it disappears).
     last_yaw: Option<f32>,
     last_embed_ms: Option<u64>,
+    auth_verified_ms: Option<u64>,
 }
 
 /// Extra per-frame details for diagnostics (no image data).
@@ -56,6 +61,11 @@ impl Pipeline {
         .context("load YuNet")?;
         let rec = Recognizer::load(&models.join("face_recognition_sface_2021dec.onnx"))
             .context("load SFace")?;
+        let hand = HandDetector::load(
+            &models.join("palm_detection_mediapipe_2023feb.onnx"),
+            &models.join("handpose_estimation_mediapipe_2023feb.onnx"),
+        )
+        .ok();
         let templates = secrets
             .map(|s| s.owner_templates.clone())
             .unwrap_or_default();
@@ -68,13 +78,105 @@ impl Pipeline {
         Ok(Self {
             det,
             rec,
+            hand,
             templates,
             cal,
             monitor,
             last_head: None,
             last_yaw: None,
             last_embed_ms: None,
+            auth_verified_ms: None,
         })
+    }
+
+    pub fn has_hand_model(&self) -> bool {
+        self.hand.is_some()
+    }
+
+    /// Authorization thresholds derived from the current config.
+    pub fn auth_config(&self) -> AuthConfig {
+        let r = &self.monitor.config().recognition;
+        AuthConfig {
+            match_threshold: r.match_threshold,
+            unknown_threshold: r.unknown_threshold,
+            min_face_score: r.min_face_score,
+            ..AuthConfig::default()
+        }
+    }
+
+    /// One frame for the thumbs-up authorization pipeline (used only while
+    /// Windows is locked). Every frontal face is embedded; hand landmarks run
+    /// only when exactly one face is visible and it matches the owner, so
+    /// gesture inference is never active for strangers or empty scenes.
+    pub fn auth_frame(
+        &mut self,
+        rgb: &[u8],
+        w: u32,
+        h: u32,
+        t_ms: u64,
+        device_ok: bool,
+    ) -> Result<(AuthFrame, Vec<Hand>)> {
+        let r = self.monitor.config().recognition.clone();
+        let img = RgbImage {
+            width: w,
+            height: h,
+            data: rgb,
+        };
+        let mut faces = self.det.detect(&img, r.min_face_score)?;
+        faces.sort_by(|a, b| b.score.total_cmp(&a.score));
+        faces.truncate(2);
+        let (fw, fh) = (w as f32, h as f32);
+        let mut afaces = Vec::with_capacity(faces.len());
+        for f in &faces {
+            let yaw = estimate_pose(f).yaw;
+            let similarity = if !self.templates.is_empty() && yaw.abs() <= r.frontal_max_yaw {
+                self.rec
+                    .embed(&img, f)
+                    .ok()
+                    .and_then(|e| best_similarity(&e, &self.templates))
+            } else {
+                None
+            };
+            afaces.push(AuthFace {
+                bbox: [
+                    f.bbox[0] / fw,
+                    f.bbox[1] / fh,
+                    f.bbox[2] / fw,
+                    f.bbox[3] / fh,
+                ],
+                landmarks: f.landmarks.map(|p| [p[0] / fw, p[1] / fh]),
+                score: f.score,
+                yaw,
+                similarity,
+            });
+        }
+        if afaces.len() == 1 && afaces[0].similarity.is_some_and(|s| s >= r.match_threshold) {
+            self.auth_verified_ms = Some(t_ms);
+        }
+        let owner_recent = afaces.len() == 1
+            && self
+                .auth_verified_ms
+                .is_some_and(|v| t_ms.saturating_sub(v) <= 1_500);
+        let hands = match (&self.hand, owner_recent) {
+            (Some(hd), true) => hd.detect(&img, None, 3, 0.8)?,
+            _ => Vec::new(),
+        };
+        let ahands = hands
+            .iter()
+            .map(|hd| HandObs {
+                landmarks: hd.landmarks.map(|p| [p[0] / fw, p[1] / fh]),
+                score: hd.score,
+            })
+            .collect();
+        let frame = AuthFrame {
+            t_ms,
+            camera_ok: true,
+            device_ok,
+            frame_hash: frame_hash(rgb),
+            faces: afaces,
+            hands: ahands,
+        };
+        Ok((frame, hands))
     }
 
     pub fn is_calibrated(&self) -> bool {
@@ -267,4 +369,15 @@ impl Pipeline {
             ..Default::default()
         })
     }
+}
+
+/// FNV-1a over a sparse sample of the frame: identical values across frames
+/// indicate a frozen or static injected feed (sensor noise changes it).
+pub fn frame_hash(rgb: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in rgb.iter().step_by(997) {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
 }

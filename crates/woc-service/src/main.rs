@@ -268,10 +268,34 @@ mod svc {
         if paused {
             pipeline.monitor.on_session_locked();
         }
+        // Thumbs-up authorization while locked (diagnostic backend only).
+        use woc_core::auth::{AuthMachine, UnlockBackend};
+        let backend = woc_core::auth::DiagnosticRgbBackend;
+        let auth_enabled = !console
+            && cfg.authorization.enabled
+            && pipeline.has_templates()
+            && pipeline.has_hand_model();
+        if cfg.authorization.enabled && !auth_enabled {
+            log.log(
+                "WARN authorization enabled but face not enrolled or hand models missing; disabled",
+            );
+        }
+        let mut auth = AuthMachine::new(pipeline.auth_config());
+        let mut last_phase = None;
+        let new_nonce = || {
+            let mut b = [0u8; 8];
+            getrandom::getrandom(&mut b)
+                .map(|_| u64::from_le_bytes(b))
+                .unwrap_or(0)
+        };
+        if paused && auth_enabled {
+            auth.start_session(now_ms(), new_nonce());
+        }
 
         loop {
             // Control messages; block briefly while paused, poll while running.
-            let msg = if paused {
+            let auth_active = paused && auth_enabled && owner_session(&cfg, monitored);
+            let msg = if paused && !auth_active {
                 rx.recv_timeout(Duration::from_secs(1))
             } else {
                 rx.try_recv().map_err(|e| match e {
@@ -287,9 +311,14 @@ mod svc {
                     if id == monitored || id == woc_win::session::active_console_session_id() =>
                 {
                     paused = true;
-                    cam = None; // release the camera while locked
                     pipeline.monitor.on_session_locked();
-                    log.log("session locked: paused");
+                    if auth_enabled {
+                        auth.start_session(now_ms(), new_nonce()); // fresh session, fresh gesture
+                        log.log("session locked: presence paused; authorization session started");
+                    } else {
+                        cam = None; // release the camera while locked
+                        log.log("session locked: paused");
+                    }
                 }
                 Ok(Ctl::Unlocked(id))
                     if id == woc_win::session::active_console_session_id()
@@ -300,6 +329,7 @@ mod svc {
                 Ok(Ctl::Unlocked(id)) if id == woc_win::session::active_console_session_id() => {
                     paused = false;
                     monitored = id;
+                    auth.end_session(); // no result survives an unlock
                     last_unlock_ms = Some(now_ms());
                     pipeline.monitor.on_session_unlocked(now_ms());
                     if let Some(c) = &clients {
@@ -315,7 +345,7 @@ mod svc {
                 }
                 last_ping = Instant::now();
             }
-            if paused {
+            if paused && !auth_active {
                 continue;
             }
 
@@ -346,6 +376,29 @@ mod svc {
                             continue; // drop frames between analyses
                         }
                         last_analyse = Instant::now();
+                        if paused {
+                            // Locked: authorization only (presence monitoring is paused).
+                            let device_ok = cfg.camera.device.is_some();
+                            match pipeline.auth_frame(&buf, w, h, now_ms(), device_ok) {
+                                Ok((fr, _)) => {
+                                    let st = auth.step(&fr);
+                                    if last_phase != Some((st.phase, st.hold)) {
+                                        log.log(&format!(
+                                            "auth phase={:?} hold={:?} gesture_frames={}",
+                                            st.phase, st.hold, st.gesture_frames
+                                        ));
+                                        last_phase = Some((st.phase, st.hold));
+                                    }
+                                    if st.authorized {
+                                        let r = backend.on_authorized(st.session);
+                                        log.log(&format!("AUTHORIZED (face + liveness + fresh thumbs-up) backend={} -> {}", backend.name(), r.err().unwrap_or_else(|| "ok".into())));
+                                    }
+                                }
+                                Err(e) => log.log(&format!("auth frame error: {e:#}")),
+                            }
+                            buf.fill(0);
+                            continue;
+                        }
                         let (obs, _) = pipeline.observe(&buf, w, h, now_ms());
                         pipeline.step(&obs)
                     }

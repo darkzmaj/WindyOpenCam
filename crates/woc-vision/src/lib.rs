@@ -9,6 +9,8 @@
 //! floats; SFace is fed **RGB** `0..=255` floats (OpenCV calls
 //! `blobFromImage(.., swapRB=true)` on its BGR frame before SFace).
 
+pub mod hand;
+
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use std::path::Path;
 use tract_onnx::prelude::*;

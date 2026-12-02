@@ -157,6 +157,14 @@ impl Default for PostUnlockConfig {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
+pub struct AuthorizationConfig {
+    /// Run the thumbs-up authorization pipeline while Windows is locked
+    /// (camera stays on while locked). Diagnostic only: it never unlocks.
+    pub enabled: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub mode: Mode,
     /// SID of the Windows account that owns this setup. The service only
@@ -167,6 +175,7 @@ pub struct Config {
     pub presence: PresenceConfig,
     pub recognition: RecognitionConfig,
     pub post_unlock: PostUnlockConfig,
+    pub authorization: AuthorizationConfig,
     pub startup: Vec<StartupApp>,
 }
 
