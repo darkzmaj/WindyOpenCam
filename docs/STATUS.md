@@ -104,6 +104,18 @@ Embeddings are rate-limited to one round per 500 ms and only for frontal faces.
 
 A third review round has not been run on the round-2 fixes.
 
+## Thumbs-up authorization and visual app (2026-12-02)
+
+| Item | State |
+|---|---|
+| `woc-core::auth` state machine (face + liveness + fresh, tracked thumbs-up, association, integrity, single-use) | Implemented; 17 scenario tests incl. review regressions |
+| Hand landmarks (MediaPipe palm + hand via tract) | Implemented; ~22 ms palm / ~36 ms palm+landmarks per 640x480 frame (synthetic); **not yet validated on a real hand** |
+| Service: authorization while locked (owner session only, diagnostic backend) | Implemented; off by default (`[authorization] enabled`) |
+| Windows unlock from authorization | **Blocked by platform** (no supported mechanism without a stored credential); backend interface ready for Windows Hello |
+| Visual app `woc-gui` (setup/TOTP, live trackers, calibration/enrollment wizards, settings, authorization test) | Implemented; 18 tests; **not yet used against the real camera** |
+| Security review round 3 (auth + app) | 3 high (photo, accomplice hand, frozen face), 3 medium, 5 low: all high/medium fixed; low: L3 classifier, L5 zeroize fixed; L1/L2 documented |
+| Camera microphone | Disabled at the device level (`scripts/block-camera-mic.ps1`, `-Undo` restores) |
+
 ## Blockers / needs you
 
 1. **Physical validation**: sit at the PC for `woc-admin calibrate`, `enroll`, `diagnose`.

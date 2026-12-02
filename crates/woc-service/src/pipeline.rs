@@ -33,7 +33,7 @@ pub struct Pipeline {
     /// |yaw| of the last confident face (exit angle when it disappears).
     last_yaw: Option<f32>,
     last_embed_ms: Option<u64>,
-    auth_verified_ms: Option<u64>,
+    auth_verified: Option<(u64, [f32; 4])>,
 }
 
 /// Extra per-frame details for diagnostics (no image data).
@@ -85,7 +85,7 @@ impl Pipeline {
             last_head: None,
             last_yaw: None,
             last_embed_ms: None,
-            auth_verified_ms: None,
+            auth_verified: None,
         })
     }
 
@@ -122,14 +122,19 @@ impl Pipeline {
             height: h,
             data: rgb,
         };
-        let mut faces = self.det.detect(&img, r.min_face_score)?;
+        // Weak threshold so a partly hidden second person is still counted.
+        let weak = AuthConfig::default().weak_face_score;
+        let mut faces = self.det.detect(&img, weak.min(r.min_face_score))?;
         faces.sort_by(|a, b| b.score.total_cmp(&a.score));
-        faces.truncate(2);
+        faces.truncate(3);
         let (fw, fh) = (w as f32, h as f32);
         let mut afaces = Vec::with_capacity(faces.len());
         for f in &faces {
             let yaw = estimate_pose(f).yaw;
-            let similarity = if !self.templates.is_empty() && yaw.abs() <= r.frontal_max_yaw {
+            let similarity = if f.score >= r.min_face_score
+                && !self.templates.is_empty()
+                && yaw.abs() <= r.frontal_max_yaw
+            {
                 self.rec
                     .embed(&img, f)
                     .ok()
@@ -150,13 +155,19 @@ impl Pipeline {
                 similarity,
             });
         }
-        if afaces.len() == 1 && afaces[0].similarity.is_some_and(|s| s >= r.match_threshold) {
-            self.auth_verified_ms = Some(t_ms);
+        // Hands only for a frame that matched the owner, or the same box carried
+        // over from a match moments ago (never for strangers or empty scenes).
+        let single = afaces.len() == 1 && afaces[0].score >= r.min_face_score;
+        let matched_now = single && afaces[0].similarity.is_some_and(|s| s >= r.match_threshold);
+        let carried = single
+            && afaces[0].similarity.is_none()
+            && self.auth_verified.is_some_and(|(v, b)| {
+                t_ms.saturating_sub(v) <= 1_500 && box_iou(&b, &afaces[0].bbox) >= 0.5
+            });
+        if matched_now {
+            self.auth_verified = Some((t_ms, afaces[0].bbox));
         }
-        let owner_recent = afaces.len() == 1
-            && self
-                .auth_verified_ms
-                .is_some_and(|v| t_ms.saturating_sub(v) <= 1_500);
+        let owner_recent = matched_now || carried;
         let hands = match (&self.hand, owner_recent) {
             (Some(hd), true) => hd.detect(&img, None, 3, 0.8)?,
             _ => Vec::new(),
@@ -380,4 +391,16 @@ pub fn frame_hash(rgb: &[u8]) -> u64 {
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h
+}
+
+fn box_iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
+    let iw = ((a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0])).max(0.0);
+    let ih = ((a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1])).max(0.0);
+    let inter = iw * ih;
+    let uni = a[2] * a[3] + b[2] * b[3] - inter;
+    if uni > 0.0 {
+        inter / uni
+    } else {
+        0.0
+    }
 }

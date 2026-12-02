@@ -65,11 +65,17 @@ pub struct AuthConfig {
     pub match_threshold: f32,
     pub unknown_threshold: f32,
     pub min_face_score: f32,
+    /// Any face at or above this (weak) score counts as a person in view:
+    /// a partly hidden second person still blocks authorization.
+    pub weak_face_score: f32,
     pub min_hand_score: f32,
     /// Consecutive verified-face frames before the gesture phase starts.
     pub face_frames: u32,
     /// A no-thumbs-up baseline of at least this long must precede the gesture.
     pub baseline_ms: u64,
+    /// Frames during the baseline in which the owner's hand is visibly NOT a
+    /// thumbs-up (a covered thumb or a missing hand does not count).
+    pub baseline_hand_frames: u32,
     /// Consecutive thumbs-up frames needed to confirm.
     pub gesture_frames: u32,
     pub min_thumbs_conf: f32,
@@ -89,14 +95,16 @@ impl Default for AuthConfig {
             match_threshold: 0.45,
             unknown_threshold: 0.25,
             min_face_score: 0.8,
+            weak_face_score: 0.35,
             min_hand_score: 0.7,
             face_frames: 3,
             baseline_ms: 600,
+            baseline_hand_frames: 3,
             gesture_frames: 4,
             min_thumbs_conf: 0.5,
             face_fresh_ms: 1_200,
             stall_ms: 20_000,
-            min_jitter: 0.0015,
+            min_jitter: 0.003,
             max_repeated_frames: 2,
         }
     }
@@ -174,6 +182,13 @@ pub fn thumbs_up(h: &HandObs) -> Option<f32> {
     if !(p[lm::THUMB_TIP][1] < p[lm::THUMB_IP][1] && p[lm::THUMB_IP][1] < p[lm::THUMB_MCP][1]) {
         return None;
     }
+    // The fist sits below the raised thumb: every finger PIP below the thumb IP.
+    if lm::FINGER_PIP
+        .iter()
+        .any(|&i| p[i][1] <= p[lm::THUMB_IP][1])
+    {
+        return None;
+    }
     // Thumb tip clearly above every fingertip.
     let top_finger = lm::FINGER_TIP
         .iter()
@@ -219,9 +234,10 @@ pub fn hand_belongs_to(h: &HandObs, f: &AuthFace) -> bool {
     let (fcx, fcy) = (fx + fw / 2.0, fy + fh / 2.0);
     let wrist = p[lm::WRIST];
     let scale = ((wrist[0] - p[9][0]).powi(2) + (wrist[1] - p[9][1]).powi(2)).sqrt();
-    let size_ok = (0.25 * fh..=1.6 * fh).contains(&scale);
-    let horiz_ok = (wrist[0] - fcx).abs() <= 2.5 * fw;
-    let vert_ok = wrist[1] >= fcy - 0.5 * fh && wrist[1] <= fy + fh + 3.5 * fh;
+    let _ = fcy;
+    let size_ok = (0.35 * fh..=1.3 * fh).contains(&scale);
+    let horiz_ok = (wrist[0] - fcx).abs() <= 1.3 * fw;
+    let vert_ok = wrist[1] >= fy + 0.5 * fh && wrist[1] <= fy + fh + 3.0 * fh;
     size_ok && horiz_ok && vert_ok
 }
 
@@ -247,6 +263,9 @@ pub struct AuthMachine {
     verified_ms: Option<u64>,
     verified_box: Option<[f32; 4]>,
     baseline_since: Option<u64>,
+    baseline_hand_count: u32,
+    /// Wrist and palm size of the owner's hand in the previous frame (for continuity).
+    last_wrist: Option<([f32; 2], f32)>,
     gesture_frames: u32,
     confirm_started_ms: Option<u64>,
     progress_ms: u64,
@@ -265,6 +284,8 @@ impl AuthMachine {
             verified_ms: None,
             verified_box: None,
             baseline_since: None,
+            baseline_hand_count: 0,
+            last_wrist: None,
             gesture_frames: 0,
             confirm_started_ms: None,
             progress_ms: 0,
@@ -299,6 +320,8 @@ impl AuthMachine {
         self.verified_ms = None;
         self.verified_box = None;
         self.baseline_since = None;
+        self.baseline_hand_count = 0;
+        self.last_wrist = None;
         self.gesture_frames = 0;
         self.confirm_started_ms = None;
         self.shapes.clear();
@@ -358,11 +381,20 @@ impl AuthMachine {
             hold = Hold::Stalled;
         }
 
+        let people = fr
+            .faces
+            .iter()
+            .filter(|f| f.score >= self.cfg.weak_face_score && f.bbox.iter().all(|v| v.is_finite()))
+            .count();
         let faces: Vec<&AuthFace> = fr
             .faces
             .iter()
             .filter(|f| f.score >= self.cfg.min_face_score && f.bbox.iter().all(|v| v.is_finite()))
             .collect();
+        if people > 1 && !faces.is_empty() {
+            self.reset_progress();
+            return out(self, Hold::MultipleFaces, false);
+        }
         if faces.len() != 1 {
             self.reset_progress();
             return out(
@@ -427,26 +459,46 @@ impl AuthMachine {
             }
         }
 
-        // Thumbs-up hands: all must belong to this face.
+        // Every detected hand must belong to this face (a foreign hand, thumbs
+        // or not, blocks progress); pick the owner's hand for the gesture.
         let mut own_thumb = false;
+        let mut own_hand: Option<([f32; 2], f32, bool)> = None;
         for h in fr
             .hands
             .iter()
             .filter(|h| h.score >= self.cfg.min_hand_score)
         {
-            if thumbs_up(h).is_some_and(|c| c >= self.cfg.min_thumbs_conf) {
-                if hand_belongs_to(h, face) {
-                    own_thumb = true;
-                } else {
-                    self.gesture_frames = 0;
-                    self.confirm_started_ms = None;
-                    if self.phase == Phase::Confirming {
-                        self.phase = Phase::NeedRelease;
-                    }
-                    return out(self, Hold::ForeignHand, false);
+            if !hand_belongs_to(h, face) {
+                self.gesture_frames = 0;
+                self.confirm_started_ms = None;
+                self.baseline_hand_count = 0;
+                self.baseline_since = None;
+                self.last_wrist = None;
+                if matches!(self.phase, Phase::Confirming | Phase::Baseline) {
+                    self.phase = Phase::NeedRelease;
                 }
+                return out(self, Hold::ForeignHand, false);
             }
+            let is_up = thumbs_up(h).is_some_and(|c| c >= self.cfg.min_thumbs_conf);
+            let w = h.landmarks[lm::WRIST];
+            let m = h.landmarks[lm::FINGER_MCP[1]];
+            let scale = ((w[0] - m[0]).powi(2) + (w[1] - m[1]).powi(2)).sqrt();
+            // Prefer a thumbs-up hand; otherwise any own hand.
+            if own_hand.is_none() || is_up {
+                own_hand = Some((w, scale, is_up));
+            }
+            own_thumb |= is_up;
         }
+        // Continuity: the hand must not jump (same tracked hand from rest to thumbs-up).
+        let continuous = match (own_hand, self.last_wrist) {
+            (Some((w, sc, _)), Some((lw, lsc))) => {
+                let d = ((w[0] - lw[0]).powi(2) + (w[1] - lw[1]).powi(2)).sqrt();
+                d <= 2.0 * sc.max(lsc)
+            }
+            _ => false,
+        };
+        let prev_wrist = self.last_wrist;
+        self.last_wrist = own_hand.map(|(w, sc, _)| (w, sc));
 
         match self.phase {
             Phase::WaitingForFace => {
@@ -470,37 +522,58 @@ impl AuthMachine {
             }
             Phase::Baseline => {
                 let since = *self.baseline_since.get_or_insert(t);
-                if own_thumb {
-                    if t.saturating_sub(since) >= self.cfg.baseline_ms {
-                        self.phase = Phase::Confirming;
-                        self.gesture_frames = 1;
-                        self.confirm_started_ms = Some(t);
-                        self.progress_ms = t;
-                    } else {
-                        self.phase = Phase::NeedRelease; // too quick: not a fresh transition
+                match own_hand {
+                    Some((_, _, false)) => self.baseline_hand_count += 1,
+                    Some((_, _, true)) => {
+                        let ready = t.saturating_sub(since) >= self.cfg.baseline_ms
+                            && self.baseline_hand_count >= self.cfg.baseline_hand_frames;
+                        if ready && prev_wrist.is_some() && continuous {
+                            self.phase = Phase::Confirming;
+                            self.gesture_frames = 1;
+                            self.confirm_started_ms = Some(t);
+                            self.progress_ms = t;
+                            // Liveness must come from the gesture frames: keep only this frame's sample.
+                            let keep = self.shapes.len().saturating_sub(1);
+                            self.shapes.drain(..keep);
+                        } else {
+                            // Too quick, no visible hand-down baseline, or a hand that
+                            // appeared from nowhere: not a fresh, tracked transition.
+                            self.phase = Phase::NeedRelease;
+                            self.baseline_hand_count = 0;
+                            self.baseline_since = None;
+                        }
                     }
+                    None => {} // hand out of view: baseline neither advances nor resets
                 }
             }
             Phase::Confirming => {
-                if !own_thumb {
+                if !own_thumb || !continuous {
                     self.phase = Phase::Baseline;
                     self.baseline_since = Some(t);
+                    self.baseline_hand_count = 0;
                     self.gesture_frames = 0;
                     self.confirm_started_ms = None;
                 } else {
                     self.gesture_frames += 1;
                     self.progress_ms = t;
-                    let live = self.liveness();
-                    // A real identity match must have occurred during confirmation.
-                    let matched_during = self
-                        .verified_ms
-                        .zip(self.confirm_started_ms)
-                        .is_some_and(|(v, c)| v >= c);
                     if self.gesture_frames >= self.cfg.gesture_frames {
-                        if live < self.cfg.min_jitter {
+                        let live = self.liveness();
+                        if self.shapes.len() < self.cfg.gesture_frames as usize
+                            || live < self.cfg.min_jitter
+                        {
+                            // Restart: a new gesture is needed after a liveness failure.
+                            self.phase = Phase::Baseline;
+                            self.baseline_since = Some(t);
+                            self.baseline_hand_count = 0;
+                            self.gesture_frames = 0;
+                            self.confirm_started_ms = None;
                             return out(self, Hold::NoLiveness, false);
                         }
-                        if matched_during {
+                        // The authorizing frame itself must carry a real identity match.
+                        if face
+                            .similarity
+                            .is_some_and(|s| s >= self.cfg.match_threshold)
+                        {
                             self.phase = Phase::Authorized;
                             return out(self, Hold::None, true);
                         }
@@ -582,10 +655,10 @@ mod tests {
             p[mcp + 3] = at(*x, -0.3); // TIP curled toward palm
         }
         if thumb_up {
-            p[1] = at(-0.35, 0.2);
-            p[2] = at(-0.4, -0.1);
-            p[3] = at(-0.42, -0.6);
-            p[4] = at(-0.44, -1.1);
+            p[1] = at(-0.35, 0.0);
+            p[2] = at(-0.4, -0.5);
+            p[3] = at(-0.42, -0.95);
+            p[4] = at(-0.44, -1.4);
         } else {
             // Thumb folded across the palm.
             p[1] = at(-0.3, 0.2);
@@ -857,5 +930,116 @@ mod tests {
     fn diagnostic_backend_never_claims_to_unlock() {
         assert!(!DiagnosticRgbBackend.can_unlock());
         assert!(DiagnosticRgbBackend.on_authorized(1).is_err());
+    }
+
+    // --- Regression tests for the security review (H1-H3, L3, weak second face) ---
+
+    #[test]
+    fn covered_thumb_or_missing_hand_is_not_a_baseline() {
+        // H1: no hand visible during the "baseline", then a thumbs-up.
+        let mut m = machine();
+        for t in (0..10_000).step_by(100) {
+            let hands = if t >= 1_000 {
+                vec![own_hand(true)]
+            } else {
+                vec![]
+            };
+            let sim = Some(0.8);
+            assert!(
+                !m.step(&frame(t, vec![face(sim, t)], hands)).authorized,
+                "t={t}"
+            );
+        }
+    }
+
+    #[test]
+    fn accomplice_hand_beside_owner_is_rejected() {
+        // H2: thumbs-up hand ~2 face widths to the side.
+        let mut m = machine();
+        let acc_up = hand(0.15, 0.6, 0.12, true, false);
+        let acc_down = hand(0.15, 0.6, 0.12, false, false);
+        for t in (0..10_000).step_by(100) {
+            let hands = if t >= 1_000 {
+                vec![acc_up.clone()]
+            } else {
+                vec![acc_down.clone()]
+            };
+            assert!(
+                !m.step(&frame(t, vec![face(Some(0.8), t)], hands))
+                    .authorized
+            );
+        }
+        // Any foreign hand, even not a thumbs-up, blocks the owner's gesture.
+        let mut m = machine();
+        let mut auth = false;
+        for t in (0..10_000).step_by(200) {
+            let mut hands = vec![own_hand(t > 2_000), acc_down.clone()];
+            hands.rotate_left((t / 200 % 2) as usize);
+            auth |= m
+                .step(&frame(t, vec![face(Some(0.8), t)], hands))
+                .authorized;
+        }
+        assert!(!auth);
+    }
+
+    #[test]
+    fn frozen_face_during_gesture_fails_liveness() {
+        // H3: lively face during baseline, perfectly still during the gesture.
+        let mut m = machine();
+        let still = face(Some(0.8), 0).landmarks;
+        for t in (0..10_000).step_by(200) {
+            let up = t >= 2_000;
+            let mut f = face(Some(0.8), t);
+            if up {
+                f.landmarks = still;
+            }
+            assert!(
+                !m.step(&frame(t, vec![f], vec![own_hand(up)])).authorized,
+                "t={t}"
+            );
+        }
+    }
+
+    #[test]
+    fn partly_visible_second_person_blocks() {
+        let mut m = machine();
+        let weak = AuthFace {
+            bbox: [0.05, 0.2, 0.15, 0.2],
+            score: 0.5,
+            ..face(None, 0)
+        };
+        let mut auth = false;
+        for t in (0..10_000).step_by(200) {
+            let sim = if (t / 200) % 2 == 0 { Some(0.8) } else { None };
+            auth |= m
+                .step(&frame(
+                    t,
+                    vec![face(sim, t), weak.clone()],
+                    vec![own_hand(t > 2_000)],
+                ))
+                .authorized;
+        }
+        assert!(!auth);
+    }
+
+    #[test]
+    fn hand_appearing_from_nowhere_is_not_a_transition() {
+        // Baseline hand rests far left of the chin; the thumbs-up appears far right.
+        let mut m = machine();
+        let rest = hand(0.42, 0.75, 0.12, false, false);
+        let up_far = hand(0.66, 0.45, 0.12, true, false);
+        let mut auth = false;
+        for t in (0..10_000).step_by(200) {
+            let sim = if (t / 200) % 2 == 0 { Some(0.8) } else { None };
+            let hands = if t > 2_000 && t < 2_500 {
+                vec![up_far.clone()]
+            } else if t <= 2_000 {
+                vec![rest.clone()]
+            } else {
+                vec![]
+            };
+            auth |= m.step(&frame(t, vec![face(sim, t)], hands)).authorized;
+        }
+        assert!(!auth);
     }
 }

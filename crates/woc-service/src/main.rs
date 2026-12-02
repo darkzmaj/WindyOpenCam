@@ -284,17 +284,32 @@ mod svc {
         let mut last_phase = None;
         let new_nonce = || {
             let mut b = [0u8; 8];
+            // No session at all if the OS CSPRNG fails (never a predictable nonce).
             getrandom::getrandom(&mut b)
+                .ok()
                 .map(|_| u64::from_le_bytes(b))
-                .unwrap_or(0)
         };
         if paused && auth_enabled {
-            auth.start_session(now_ms(), new_nonce());
+            if let Some(n) = new_nonce() {
+                auth.start_session(now_ms(), n);
+            }
         }
+        // Owner check of the console session, cached (WTS + account lookups are not free).
+        let console_owner_now =
+            || owner_session(&cfg, woc_win::session::active_console_session_id());
+        let mut console_owner = (Instant::now(), console_owner_now());
 
         loop {
+            // Authorization only while the OWNER's session is on the console
+            // (stops when another user switches in).
+            if console_owner.0.elapsed() >= Duration::from_secs(2) {
+                console_owner = (Instant::now(), console_owner_now());
+            }
+            let auth_active = paused && auth_enabled && console_owner.1;
+            if paused && !auth_active && auth.phase() != woc_core::auth::Phase::Inactive {
+                auth.end_session();
+            }
             // Control messages; block briefly while paused, poll while running.
-            let auth_active = paused && auth_enabled && owner_session(&cfg, monitored);
             let msg = if paused && !auth_active {
                 rx.recv_timeout(Duration::from_secs(1))
             } else {
@@ -312,8 +327,8 @@ mod svc {
                 {
                     paused = true;
                     pipeline.monitor.on_session_locked();
-                    if auth_enabled {
-                        auth.start_session(now_ms(), new_nonce()); // fresh session, fresh gesture
+                    if let (true, Some(n)) = (auth_enabled, new_nonce()) {
+                        auth.start_session(now_ms(), n); // fresh session, fresh gesture
                         log.log("session locked: presence paused; authorization session started");
                     } else {
                         cam = None; // release the camera while locked
@@ -346,6 +361,7 @@ mod svc {
                 last_ping = Instant::now();
             }
             if paused && !auth_active {
+                cam = None; // never hold the camera while locked unless authorizing
                 continue;
             }
 

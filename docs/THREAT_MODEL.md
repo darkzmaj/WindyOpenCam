@@ -73,11 +73,11 @@ single-use and discarded on any lock/unlock.
 | A1 | Owner face, no gesture | Never authorizes | `face_without_gesture_never_authorizes` |
 | A2 | Thumbs-up, no face | Never authorizes | `gesture_without_face_never_authorizes` |
 | A3 | Wrong or ambiguous identity + gesture | Any below-threshold similarity resets the session | `wrong_identity_with_gesture_never_authorizes` |
-| A4 | Owner face + another person's hand | Hand must be beside/below the face at plausible size; any foreign thumbs-up resets; a second face blocks | `owner_face_with_another_persons_hand_never_authorizes` |
-| A5 | Static photo (face + thumbs-up) | Thumbs-up present at start must be released first; still landmarks fail liveness; identical frames fail integrity | `static_gesture_already_present_must_be_released_first`, `static_photo_is_rejected` |
+| A4 | Owner face + another person's hand | Wrist must be within 1.3 face widths and below the eyes, at a plausible size; ANY hand not attached to the face blocks progress; a second face even at a weak detector score blocks | `owner_face_with_another_persons_hand_never_authorizes`, `accomplice_hand_beside_owner_is_rejected`, `partly_visible_second_person_blocks` |
+| A5 | Static photo (face + thumbs-up) | The baseline needs the owner's hand VISIBLY not in a thumbs-up for several frames (a covered thumb or missing hand does not count); the thumbs-up must come from the same tracked hand (no jumps); liveness is measured only on gesture frames; frozen feeds fail integrity. Liveness itself is a weak heuristic (landmark jitter), not reliable against a moving photo | `static_gesture_already_present_must_be_released_first`, `static_photo_is_rejected`, `covered_thumb_or_missing_hand_is_not_a_baseline`, `frozen_face_during_gesture_fails_liveness`, `hand_appearing_from_nowhere_is_not_a_transition` |
 | A6 | Prerecorded video of owner doing the gesture | **Not reliably detectable** with RGB: a replay that shows a natural transition can pass | residual R12 |
-| A7 | Replayed result / session replay | Results are single-use, bound to a random per-session nonce and discarded on lock/unlock | `results_do_not_survive_a_new_lock_or_unlock` |
-| A8 | Virtual camera / feed injection | Only the pinned device is accepted (`device_ok`); frozen feeds rejected | `untrusted_camera_is_rejected` |
+| A7 | Replayed result / session replay | Results are single-use and discarded on every lock/unlock; a session is not started if the OS random generator fails. The session nonce is a label for logs/backends, not a cryptographic binding | `results_do_not_survive_a_new_lock_or_unlock` |
+| A8 | Virtual camera / feed injection | Weak: `device_ok` only means a camera is pinned by its Media Foundation link (an administrator could re-pin a virtual camera); the frame fingerprint only catches bit-identical frames, not an injected still with noise | `untrusted_camera_is_rejected` (logic only) |
 | A9 | Gesture false positives (flicker) | Multi-frame confirmation; one-frame flickers never accumulate | `brief_gesture_glitch_is_not_enough` |
 | A10 | Lock/unlock oscillation | Authorization never unlocks; lock-storm guard for locking | T13 |
 
@@ -123,5 +123,7 @@ Hello, so with that backend the thumbs-up is not enforced for unlock.
   directly behind/beside the owner with their hand in the owner's plausible
   hand region could be attributed to the owner (a second visible face blocks
   this; a hidden face does not).
+- **R14** Authorization runs only while the owner's session is on the console;
+  the camera stays on while locked only when authorization is enabled.
 - **R5** RGB-only liveness is not achievable to a level comparable to IR/depth;
   no anti-spoofing claims are made.

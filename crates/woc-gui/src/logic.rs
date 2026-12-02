@@ -44,6 +44,14 @@ pub enum Task {
     Auth,
 }
 
+/// Idle limit for a camera tab before the camera is released.
+pub const IDLE_LIMIT_SECS: f64 = 600.0;
+
+/// True when a camera tab has had no user input for the idle limit.
+pub fn idle_expired(camera_active: bool, last_input: f64, now: f64) -> bool {
+    camera_active && now - last_input >= IDLE_LIMIT_SECS
+}
+
 /// The camera is held only on camera tabs and never while minimised.
 pub fn desired_task(nav: Nav, minimized: bool) -> Option<Task> {
     if minimized {
@@ -676,25 +684,28 @@ mod tests {
     }
 
     fn hand(thumb_up: bool, wrist: [f32; 2]) -> HandObs {
-        // Thumbs-up pose: thumb extended up, fingers curled near the palm.
+        // Thumbs-up pose: thumb extended up above the fist, fingers curled.
+        // Offsets in units of `u` (palm length is 2u).
+        let u = 0.05f32;
         let mut l = [[0.0f32; 2]; 21];
         let (x, y) = (wrist[0], wrist[1]);
-        l[0] = [x, y];
-        l[1] = [x + 0.01, y - 0.02];
-        l[2] = [x + 0.02, y - 0.04];
-        l[3] = [x + 0.02, y - 0.07];
-        l[4] = [x + 0.02, y - 0.10];
+        let at = |dx: f32, dy: f32| [x + dx * u, y + dy * u];
+        l[0] = at(0.0, 0.0);
+        l[1] = at(-0.6, -0.8);
+        l[2] = at(-0.8, -1.8);
+        l[3] = at(-0.85, -2.9);
+        l[4] = at(-0.9, -3.9);
         for (k, base) in [5usize, 9, 13, 17].iter().enumerate() {
-            let fx = x + 0.03 + 0.01 * k as f32;
-            l[*base] = [fx, y - 0.05];
-            l[*base + 1] = [fx, y - 0.07];
-            l[*base + 2] = [fx, y - 0.05];
-            l[*base + 3] = [fx, y - 0.04];
+            let fx = -0.3 + 0.3 * k as f32;
+            l[*base] = at(fx, -2.0);
+            l[*base + 1] = at(fx, -2.5);
+            l[*base + 2] = at(fx, -2.1);
+            l[*base + 3] = at(fx, -1.6);
         }
         if !thumb_up {
-            l[2] = [x + 0.02, y - 0.02];
-            l[3] = [x + 0.05, y - 0.02];
-            l[4] = [x + 0.08, y - 0.01];
+            l[2] = at(-0.5, -1.0);
+            l[3] = at(-0.1, -1.2);
+            l[4] = at(0.3, -1.2);
         }
         HandObs {
             landmarks: l,
@@ -756,5 +767,12 @@ mod tests {
         assert!(medians(&[]).is_none());
         let m = medians(&[[0.1, 0.2, 0.3], [0.5, 0.6, 0.7], [0.3, 0.4, 0.5]]).unwrap();
         assert_eq!(m, [0.3, 0.4, 0.5]);
+    }
+
+    #[test]
+    fn idle_decision() {
+        assert!(!idle_expired(true, 0.0, 599.0));
+        assert!(idle_expired(true, 0.0, 600.0));
+        assert!(!idle_expired(false, 0.0, 10_000.0));
     }
 }

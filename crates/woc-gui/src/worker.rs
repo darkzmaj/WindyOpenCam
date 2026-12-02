@@ -281,10 +281,14 @@ impl Worker {
         self.acc = CalAcc::default();
         if self.pause.is_none() {
             self.emit(Event::Starting("Pausing the background service...".into()));
-            let (p, note) = ServicePause::new();
-            self.pause = Some(p);
-            if let Some(n) = note {
-                self.emit(Event::Note(n));
+            match ServicePause::new() {
+                Ok((p, note)) => {
+                    self.pause = Some(p);
+                    if let Some(n) = note {
+                        self.emit(Event::Note(n));
+                    }
+                }
+                Err(m) => return self.fail(m),
             }
         }
         self.emit(Event::Starting("Loading face models...".into()));

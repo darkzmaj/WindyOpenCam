@@ -64,6 +64,15 @@ pub struct PendingSetup {
     pub key: String,
 }
 
+impl Drop for PendingSetup {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.secret.zeroize();
+        self.uri.zeroize();
+        self.key.zeroize();
+    }
+}
+
 impl PendingSetup {
     pub fn new() -> Self {
         let secret = totp::generate_secret();

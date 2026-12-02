@@ -42,11 +42,14 @@ mod elevate {
             .encode_utf16()
             .chain(Some(0))
             .collect();
+        // One-shot marker so a failed elevation cannot loop.
+        let params: Vec<u16> = "--elevated".encode_utf16().chain(Some(0)).collect();
         let mut info = SHELLEXECUTEINFOW {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_NOCLOSEPROCESS,
             lpVerb: w!("runas"),
             lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: PCWSTR(params.as_ptr()),
             nShow: SW_SHOWNORMAL.0,
             ..Default::default()
         };
@@ -78,9 +81,13 @@ fn main() -> eframe::Result {
     let dev = dev_mode();
     let mut fatal = None;
     if !dev && !woc_win::session::is_elevated().unwrap_or(false) {
-        match elevate::relaunch() {
-            Ok(()) => return Ok(()),
-            Err(e) => fatal = Some(format!("Administrator rights are required: {e:#}")),
+        if std::env::args().any(|a| a == "--elevated") {
+            fatal = Some("Administrator rights are required, but the elevated relaunch is still not elevated. Not relaunching again.".into());
+        } else {
+            match elevate::relaunch() {
+                Ok(()) => return Ok(()),
+                Err(e) => fatal = Some(format!("Administrator rights are required: {e:#}")),
+            }
         }
     }
     let options = eframe::NativeOptions {

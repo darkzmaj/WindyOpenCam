@@ -4,7 +4,7 @@
 
 use crate::auth::{self, PendingSetup};
 use crate::data::{self, Snapshot};
-use crate::logic::{desired_task, CalWizard, Nav, Phase, Task, NAV};
+use crate::logic::{desired_task, idle_expired, CalWizard, Nav, Phase, Task, NAV};
 use crate::svc::{self, SvcState};
 use crate::worker::{self, Analysis, AuthAnalysis, CalOutcome, Event, StartInfo};
 use eframe::egui::{self, Color32, RichText, TextureHandle};
@@ -14,6 +14,7 @@ use std::time::Duration;
 use woc_core::config::Config;
 use woc_core::identity::check_enrollment;
 use woc_core::presence::{Reason, State};
+use zeroize::Zeroizing;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum WState {
@@ -32,7 +33,7 @@ pub enum SetupStep {
 }
 
 pub struct LoginUi {
-    pub code: String,
+    pub code: Zeroizing<String>,
     pub error: Option<String>,
 }
 
@@ -40,10 +41,10 @@ pub struct SetupUi {
     pub step: SetupStep,
     pub pending: PendingSetup,
     pub qr: Option<TextureHandle>,
-    pub code: String,
+    pub code: Zeroizing<String>,
     pub error: Option<String>,
     pub fails: u32,
-    pub codes: Vec<String>,
+    pub codes: Zeroizing<Vec<String>>,
     pub owner: Option<String>,
     pub ack: bool,
 }
@@ -148,6 +149,8 @@ pub struct App {
     pub camera: Option<String>,
     pub confirm_enforce: bool,
     pub now: f64,
+    pub last_input: f64,
+    pub autolock_off: bool,
 }
 
 impl App {
@@ -159,14 +162,14 @@ impl App {
         } else {
             match woc_service::store::load_admin_secrets() {
                 Ok(Some(_)) => Gate::Login(LoginUi {
-                    code: String::new(),
+                    code: Zeroizing::new(String::new()),
                     error: None,
                 }),
                 Ok(None) => Gate::Setup(Box::new(SetupUi::new())),
                 Err(e) => {
                     fatal.get_or_insert(format!("Cannot read the protected store: {e:#}"));
                     Gate::Login(LoginUi {
-                        code: String::new(),
+                        code: Zeroizing::new(String::new()),
                         error: None,
                     })
                 }
@@ -196,6 +199,8 @@ impl App {
             camera: None,
             confirm_enforce: false,
             now: 0.0,
+            last_input: 0.0,
+            autolock_off: false,
         };
         if matches!(app.gate, Gate::Open) {
             app.opened();
@@ -475,10 +480,35 @@ impl App {
         }
     }
 
+    /// Releases the camera after a long period without user input.
+    fn idle_check(&mut self, ctx: &egui::Context) {
+        if svc::take_autolock_off() {
+            self.autolock_off = true;
+        }
+        if ctx.input(|i| i.pointer.any_down() || !i.events.is_empty()) {
+            self.last_input = self.now;
+        }
+        if self.cur_task.is_none() {
+            self.last_input = self.now;
+        } else if idle_expired(true, self.last_input, self.now) {
+            // sync_camera then releases the camera and resumes the service.
+            self.nav = Nav::Overview;
+            self.toast = Some((
+                true,
+                "Camera released after 10 minutes idle; auto-lock resumed".into(),
+            ));
+        } else {
+            ctx.request_repaint_after(Duration::from_secs(30));
+        }
+    }
+
     fn poll_service(&mut self, ctx: &egui::Context) {
         if self.nav == Nav::Overview && self.now - self.svc_polled >= 2.0 {
             self.svc_polled = self.now;
             self.svc = svc::status();
+            if self.svc == SvcState::Running {
+                self.autolock_off = false;
+            }
         }
         if self.nav == Nav::Overview {
             ctx.request_repaint_after(Duration::from_secs(2));
@@ -493,6 +523,7 @@ impl eframe::App for App {
         self.poll_worker();
         self.sync_camera(ctx);
         self.poll_service(ctx);
+        self.idle_check(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -520,10 +551,10 @@ impl SetupUi {
             step: SetupStep::Intro,
             pending: PendingSetup::new(),
             qr: None,
-            code: String::new(),
+            code: Zeroizing::new(String::new()),
             error: None,
             fails: 0,
-            codes: Vec::new(),
+            codes: Zeroizing::new(Vec::new()),
             owner: None,
             ack: false,
         }
@@ -602,7 +633,7 @@ impl App {
                 ui.label("Enter the 6-digit code from your authenticator app, or a recovery code.");
                 ui.add_space(10.0);
                 let r = ui.add(
-                    egui::TextEdit::singleline(&mut l.code)
+                    egui::TextEdit::singleline(&mut *l.code)
                         .password(true)
                         .desired_width(260.0)
                         .hint_text("code"),
@@ -676,7 +707,7 @@ impl App {
                             ui.add(egui::Label::new(RichText::new(&s.pending.key).monospace().size(15.0)).selectable(true));
                             ui.add_space(8.0);
                             ui.label("2. Enter the current 6-digit code to confirm:");
-                            let r = ui.add(egui::TextEdit::singleline(&mut s.code).desired_width(120.0).char_limit(6));
+                            let r = ui.add(egui::TextEdit::singleline(&mut *s.code).desired_width(120.0).char_limit(6));
                             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             ui.add_space(6.0);
                             if ui.button("Confirm").clicked() || enter {
@@ -689,7 +720,7 @@ impl App {
                         SetupStep::Codes => {
                             ui.label("Setup complete. Recovery codes (single use). Store them offline. They are shown only once:");
                             ui.add_space(6.0);
-                            for c in &s.codes {
+                            for c in s.codes.iter() {
                                 ui.add(egui::Label::new(RichText::new(c).monospace().size(16.0)).selectable(true));
                             }
                             ui.add_space(6.0);
@@ -729,7 +760,7 @@ impl App {
         match auth::confirm_code(&s.pending, &code, auth::now_unix()) {
             Ok(state) => match auth::write_setup(&s.pending, state) {
                 Ok((codes, owner)) => {
-                    s.codes = codes;
+                    s.codes = Zeroizing::new(codes);
                     s.owner = owner;
                     s.step = SetupStep::Codes;
                     s.error = None;
@@ -791,6 +822,10 @@ impl App {
                 });
             });
         egui::CentralPanel::default().show(ui, |ui| {
+            if self.autolock_off {
+                ui.colored_label(Color32::from_rgb(225, 80, 70), svc::AUTOLOCK_OFF_MSG);
+                ui.separator();
+            }
             if let Some((ok, msg)) = self.toast.clone() {
                 let col = if ok {
                     Color32::from_rgb(60, 180, 90)
