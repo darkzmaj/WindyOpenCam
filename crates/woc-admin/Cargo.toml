@@ -1,0 +1,20 @@
+[package]
+name = "woc-admin"
+description = "WindyOpenCam protected administration tool (elevated + TOTP)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+woc-core.workspace = true
+woc-vision.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+woc-win.workspace = true
+woc-service = { path = "../woc-service" }
+windows-service = "0.8"

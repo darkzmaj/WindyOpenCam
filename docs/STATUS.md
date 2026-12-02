@@ -1,0 +1,116 @@
+# Status and development tracker
+
+Last updated: 2026-12-02. Version 0.1.0 (pre-release).
+
+## Hardware and environment (measured)
+
+| Item | Value |
+|---|---|
+| OS | Windows 11 Pro, build 26300 |
+| Camera | XWF-1080P, `USB\VID_1BCF&PID_2281&MI_00`, Microsoft `usbvideo.inf` 10.0.26100.9974 (generic UVC), no IR/depth, no USB serial |
+| Camera formats | NV12/MJPG 30 fps at 424x240 … 1920x1080; YUY2 640x480@30, 1080p@5 |
+| Capture achieved | 640x480 negotiated, ~15–16.6 fps in a dim scene (auto-exposure likely throttling) |
+| Toolchain | Rust 1.98.0 MSVC |
+| TPM / Secure Boot | Not checked (needs elevation); not used by the design |
+
+## Measured performance (real camera, release build)
+
+Service in `--console` diagnostic mode, 640x480 capture, 5 fps analysis, 30 s sample, no face in view, not calibrated or enrolled:
+
+| Metric | Result | Target |
+|---|---|---|
+| CPU (total, 28 logical CPUs) | 0.20 % (5.7 % of one core) | < 1 % |
+| Working set avg / peak | 78 MB / 82 MB | < 100 MB |
+| Private bytes | 45 MB | — |
+| Network | none (no network code) | 0 |
+
+Inference micro-benchmarks (synthetic frame, release, noisy because other builds ran in parallel, so treat as upper bounds):
+YuNet 320x240: 10.3 ms mean / 14.8 ms p95; YuNet 640x480: 58.8 / 98.0 ms; SFace embed: 55.9 / 71.6 ms.
+Embeddings are rate-limited to one round per 500 ms and only for frontal faces.
+
+**Not yet measured:** CPU with a face in view and enrolled (embedding load), long-running stability, behaviour during gaming load.
+
+## Test inventory
+
+| Kind | Count | Status |
+|---|---|---|
+| Unit tests: woc-core (state machine, TOTP RFC 6238 vectors, replay, rate limit, recovery codes, config validation/MAC, calibration math, launch planner) | 40 | pass |
+| Unit tests: woc-win (argv quoting via CommandLineToArgvW, service SID derivation, DPAPI, ACL/owner, atomic write, pipe roundtrip + owner verification + anti-squat, session queries, camera enumeration) | 15 | pass |
+| Unit/integration: woc-vision (alignment math, NMS, pose, features, model loading + embedding norm) | 8 | pass |
+| woc-admin (config key editing) | 1 | pass |
+| Hardware: camera probe (enumerate, open, 60 frames) | 1 | pass |
+| Hardware: service console run, CPU/memory | 1 | pass |
+| Hardware: live face detection | 1 | **inconclusive**: no face detected in 10 s; unknown whether anyone was in view |
+| Physical tests (head turns, leaving, occlusion, multiple people, lighting, lock/unlock, sleep/resume, reboot, unauthorized camera access) | — | **not performed**: needs you |
+| Installation / service under SCM / agent / pipe as LocalService | — | **not performed**: needs approval (system change) |
+
+## Acceptance criteria
+
+| Criterion | State |
+|---|---|
+| Head-orientation logic (no lock on looking around; lock on rear-facing/absence) | Implemented + unit-tested; **not validated physically** |
+| Local face recognition | Implemented (YuNet + SFace, pure Rust); **not validated on a real face** |
+| Anti-spoofing | **Not achievable** on RGB-only hardware; documented (THREAT_MODEL T12, R5) |
+| Windows unlock by face | **Blocked by platform**: no supported secure mechanism (feasibility report). Native unlock retained |
+| Webcam isolation | Designed (device DACL + DirectShow/KS capture); **not implemented** (needs DirectShow capture path + hardware validation + your approval) |
+| Protected settings with TOTP | Implemented (CLI). Native GUI **not implemented** |
+| Auto start at boot | Install script (service auto start + HKLM Run agent); **not executed** |
+| Startup app manager | Implemented (owner-only, ordering, delays, args, minimized, duplicate prevention, once per logon / every unlock); app discovery UI **not implemented** |
+| Resource use | Measured within targets (idle scene) |
+| Offline, no recordings | By construction (no network code, no frame writes) |
+| Safe recovery/uninstall | Scripts + RECOVERY.md; lock-storm guard; **not executed** |
+| Independent security review | 2 rounds; 6 high findings fixed or mitigated; round-2 fixes not yet re-reviewed |
+
+## Decisions
+
+| Decision | Rationale |
+|---|---|
+| No face unlock; lock-only + native unlock | Credential providers need a credential; Hello Face needs IR; WBF needs Microsoft signing. See feasibility/windows-authentication.md |
+| Service as LocalService + service SID, agent in user session locks | Least privilege; LocalService cannot lock a session itself (accepted R3) |
+| One-way pipe, owner-SID verification | Normal users cannot open a service's token; pipe owner cannot be forged by non-admins |
+| tract (pure Rust) instead of onnxruntime | No native runtime to ship; measured cost acceptable |
+| Skin-ratio + empty-seat model for rear/absence | Works with one RGB camera and no extra models; calibrated per setup; limits in R1/R2 |
+| Diagnostic mode default; enforce requires calibration | Never lock before behaviour is validated on your setup |
+| CLI admin instead of GUI (for now) | Security-critical paths first; GUI is remaining work |
+
+## Security findings (review round 1)
+
+| # | Severity | Finding | State |
+|---|---|---|---|
+| 1 | High | Intruder could inherit owner track indefinitely | Fixed (continuous track only, unknown kills track, intruder not cleared by unembedded frames) + tests |
+| 2 | High | Non-admin could pre-create/own data dir; agent trusted unsigned config | Fixed (owner forced to BA, junction refusal, untrusted files removed, agent requires admin-owned config) |
+| 3 | High | Pipe squatting disables locking | Mitigated (auto start, last instance never released, retries, owner check); residual T2 |
+| 4 | High | Machine-wide startup apps → cross-user code execution | Fixed (owner_sid; apps only for owner) |
+| 5 | Medium | Owner photo anywhere suppresses locks | Partially (seat ROI filter); residual T12 |
+| 6 | Medium | Unverified face never times out | Fixed when enrolled |
+| 7 | Medium | Stalled pipe client hangs service | Fixed (per-client queues/threads, cap 16) |
+| 8 | Medium | Other users monitored; storm guard abusable | Fixed (owner session only; delivered locks only) |
+| 9 | Medium | Camera not pinned | Fixed (calibrate pins device) |
+| 10 | Medium | Agent mutex squat | Accepted (R7) |
+| 11–15 | Low | Session id, camera stall, rear-off sentinel, tamper fallback, args readable | 11, 13, 14 fixed; 12 → R9; 15 documented |
+
+## Security findings (re-review of fixes, round 2)
+
+| # | Severity | Finding | State |
+|---|---|---|---|
+| N1 | High | 16 pipe slots exhaustible; agent refused | Fixed: one client per session (GetNamedPipeClientSessionId), newest replaces; delivery counted for the monitored session only |
+| N2 | High | Another session's logoff paused monitoring | Fixed: pause only on events of the monitored/console session |
+| N3 | Medium | Leaning out of seat region read as no face → rear lock | Fixed: out-of-region faces are presence, never owner |
+| N4 | Medium | USB port change → camera-loss lock loop | Mitigated: log hint + `woc-admin repin-camera`; storm guard; R11 |
+| N5 / #1 | Medium | Short track gap locked owner reading side monitor; track renewal unbounded | Fixed: gap 5 s, tracking bounded to 10 min after last real match (`track_max_unverified_ms`), then uncertainty timeout |
+| N6 | Low | Owner lookup failure silently stopped monitoring | Fixed: lookup error → monitor |
+| #2 residual | Low | Junction race during setup on pre-created dir | Documented R10 |
+| #3 residual | Medium | Live squatter blocks locking | Documented T2 (local DoS of locking) |
+
+A third review round has not been run on the round-2 fixes.
+
+## Blockers / needs you
+
+1. **Physical validation**: sit at the PC for `woc-admin calibrate`, `enroll`, `diagnose`.
+2. **Approval to install** (service + HKLM Run), then validation that LocalService can capture the camera, resolve the session user and create the pipe with `O:<service SID>`.
+3. **Camera lockdown**: needs a DirectShow/KS capture path (not built) and approval to change the device security descriptor.
+4. **GitHub push**: local commits only until you approve pushing.
+
+## Remaining work
+
+Native settings GUI with diagnostic preview; DirectShow capture + camera lockdown apply/rollback; Windows app discovery for the launcher; camera-stall watchdog; FAR/FRR measurement with real enrollment; long-run soak and gaming-load measurements; signed release artifacts.
