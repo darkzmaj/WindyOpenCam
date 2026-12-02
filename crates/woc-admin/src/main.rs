@@ -194,24 +194,73 @@ mod admin {
         Ok(())
     }
 
-    fn restart_service() {
+    fn open_service() -> Result<windows_service::service::Service> {
         use windows_service::service::ServiceAccess;
         use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
-        let r = (|| -> Result<()> {
-            let m = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
-            let s = m.open_service(
-                store::SERVICE_NAME,
-                ServiceAccess::STOP | ServiceAccess::START | ServiceAccess::QUERY_STATUS,
-            )?;
-            let _ = s.stop();
-            for _ in 0..50 {
-                if s.query_status()?.current_state
-                    == windows_service::service::ServiceState::Stopped
-                {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(100));
+        let m = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+        Ok(m.open_service(
+            store::SERVICE_NAME,
+            ServiceAccess::STOP | ServiceAccess::START | ServiceAccess::QUERY_STATUS,
+        )?)
+    }
+
+    /// Stops the service and waits until it has released the camera.
+    /// Returns whether it was running.
+    fn stop_service(s: &windows_service::service::Service) -> Result<bool> {
+        use windows_service::service::ServiceState;
+        if s.query_status()?.current_state == ServiceState::Stopped {
+            return Ok(false);
+        }
+        let _ = s.stop();
+        for _ in 0..100 {
+            if s.query_status()?.current_state == ServiceState::Stopped {
+                return Ok(true);
             }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        bail!("service did not stop within 10 s")
+    }
+
+    /// Pauses the service while the admin tool uses the camera (this webcam
+    /// cannot stream to two processes); restarts it when dropped.
+    struct ServicePause(Option<windows_service::service::Service>);
+
+    impl ServicePause {
+        fn new() -> Self {
+            match open_service().and_then(|s| stop_service(&s).map(|was| (s, was))) {
+                Ok((s, true)) => {
+                    println!("(Service paused while the camera is in use; auto-lock resumes afterwards.)");
+                    Self(Some(s))
+                }
+                Ok((_, false)) => Self(None),
+                Err(e) => {
+                    println!("Note: could not pause the service ({e:#}); the camera may be busy.");
+                    Self(None)
+                }
+            }
+        }
+    }
+
+    impl Drop for ServicePause {
+        fn drop(&mut self) {
+            if let Some(s) = &self.0 {
+                // Already restarted (e.g. by save_cfg after a settings change).
+                if s.query_status().is_ok_and(|st| {
+                    st.current_state != windows_service::service::ServiceState::Stopped
+                }) {
+                    return;
+                }
+                if let Err(e) = s.start::<&str>(&[]) {
+                    println!("WARNING: could not restart the service ({e}); run: Start-Service WindyOpenCam");
+                }
+            }
+        }
+    }
+
+    fn restart_service() {
+        let r = (|| -> Result<()> {
+            let s = open_service()?;
+            stop_service(&s)?;
             s.start::<&str>(&[])?;
             Ok(())
         })();
@@ -328,6 +377,7 @@ mod admin {
     }
 
     fn diagnose(secs: u64) -> Result<()> {
+        let _pause = ServicePause::new();
         let s = service_secrets()?;
         let cfg = load_cfg(&s)?;
         let mut p = Pipeline::load(&store::models_dir(), cfg.clone(), Some(&s))?;
@@ -373,6 +423,7 @@ mod admin {
     }
 
     fn enroll(secs: u64) -> Result<()> {
+        let _pause = ServicePause::new();
         let mut s = service_secrets()?;
         let cfg = load_cfg(&s)?;
         let p = Pipeline::load(&store::models_dir(), cfg.clone(), None)?;
@@ -423,6 +474,7 @@ mod admin {
     }
 
     fn calibrate() -> Result<()> {
+        let _pause = ServicePause::new();
         let mut s = service_secrets()?;
         let mut cfg = load_cfg(&s)?;
         // Pin the camera so a different (e.g. spoofing) device is not picked up later.
