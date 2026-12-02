@@ -53,6 +53,38 @@ Status: initial model, v0.1. Re-review after any architectural change.
 | T15 | DoS: camera blocked/covered | Camera-loss policy `lock` (fail closed); covering the lens reads as absence → lock | Can annoy the owner; adjustable |
 | T16 | Supply chain | Lockfile, pinned model SHA-256, license audit, `cargo audit` in release checklist | — |
 
+## Thumbs-up authorization (custom RGB backend)
+
+Status: decision logic implemented and unit-tested (`woc-core/src/auth.rs`);
+runs in **diagnostic mode only**. An authorization is logged, never used to
+unlock: Windows provides no supported way for a third-party face/gesture
+decision to unlock a session without a stored credential.
+
+An authorization needs, in one session that starts at a Windows lock:
+exactly one face, a fresh owner match (a real embedding match during the
+gesture confirmation), a landmark-jitter liveness heuristic, a thumbs-up that
+follows an observed no-thumbs-up baseline and is confirmed over several
+frames, the hand geometrically associated with that face, no other thumbs-up
+in view, the pinned camera, and no frozen-feed fingerprint. Results are
+single-use and discarded on any lock/unlock.
+
+| # | Scenario | Handling | Test |
+|---|---|---|---|
+| A1 | Owner face, no gesture | Never authorizes | `face_without_gesture_never_authorizes` |
+| A2 | Thumbs-up, no face | Never authorizes | `gesture_without_face_never_authorizes` |
+| A3 | Wrong or ambiguous identity + gesture | Any below-threshold similarity resets the session | `wrong_identity_with_gesture_never_authorizes` |
+| A4 | Owner face + another person's hand | Hand must be beside/below the face at plausible size; any foreign thumbs-up resets; a second face blocks | `owner_face_with_another_persons_hand_never_authorizes` |
+| A5 | Static photo (face + thumbs-up) | Thumbs-up present at start must be released first; still landmarks fail liveness; identical frames fail integrity | `static_gesture_already_present_must_be_released_first`, `static_photo_is_rejected` |
+| A6 | Prerecorded video of owner doing the gesture | **Not reliably detectable** with RGB: a replay that shows a natural transition can pass | residual R12 |
+| A7 | Replayed result / session replay | Results are single-use, bound to a random per-session nonce and discarded on lock/unlock | `results_do_not_survive_a_new_lock_or_unlock` |
+| A8 | Virtual camera / feed injection | Only the pinned device is accepted (`device_ok`); frozen feeds rejected | `untrusted_camera_is_rejected` |
+| A9 | Gesture false positives (flicker) | Multi-frame confirmation; one-frame flickers never accumulate | `brief_gesture_glitch_is_not_enough` |
+| A10 | Lock/unlock oscillation | Authorization never unlocks; lock-storm guard for locking | T13 |
+
+Native Windows Hello backend: Windows authenticates and unlocks by itself.
+Supported mechanisms give no way to add a mandatory third-party gesture gate to
+Hello, so with that backend the thumbs-up is not enforced for unlock.
+
 ## Residual risks (accepted, documented)
 
 - **R1** Rear-facing detection is a skin-ratio heuristic on the last head box.
@@ -83,5 +115,13 @@ Status: initial model, v0.1. Re-review after any architectural change.
   guard limits the loop.
 - **R9** A camera driver that stalls without returning an error blocks the
   capture loop (no camera-loss lock until it errors).
+- **R12** A video replay (screen or injected feed through a device that passes
+  the pinned-device check) showing the owner turning to the camera and making
+  a thumbs-up can satisfy the authorization pipeline. The landmark-jitter
+  liveness and transition requirement stop photos and frozen feeds, not video.
+- **R13** Hand-to-face association is geometric: a second person standing
+  directly behind/beside the owner with their hand in the owner's plausible
+  hand region could be attributed to the owner (a second visible face blocks
+  this; a hidden face does not).
 - **R5** RGB-only liveness is not achievable to a level comparable to IR/depth;
   no anti-spoofing claims are made.

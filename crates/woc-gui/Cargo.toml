@@ -1,0 +1,22 @@
+[package]
+name = "woc-gui"
+description = "WindyOpenCam native admin app (elevated + TOTP): status, live view, calibration, enrollment, settings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+woc-core.workspace = true
+woc-vision.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+qrcode = { version = "0.15", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+woc-win.workspace = true
+woc-service = { path = "../woc-service" }
+windows-service = "0.8"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

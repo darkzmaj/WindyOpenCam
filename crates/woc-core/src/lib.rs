@@ -3,6 +3,7 @@
 //! Platform-independent, unit-testable policy logic. No I/O, no OS calls
 //! (except the OS CSPRNG via `getrandom`).
 
+pub mod auth;
 pub mod calibration;
 pub mod config;
 pub mod identity;

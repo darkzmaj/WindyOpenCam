@@ -34,6 +34,12 @@ pub struct Pipeline {
 /// Extra per-frame details for diagnostics (no image data).
 #[derive(Debug, Clone, Default)]
 pub struct FaceDetail {
+    /// Normalised (0..1) box x, y, w, h.
+    pub bbox: [f32; 4],
+    /// Normalised YuNet landmarks: right eye, left eye, nose, right/left mouth corner.
+    pub landmarks: [[f32; 2]; 5],
+    /// Whether the face centre lies in the calibrated seat region.
+    pub in_seat: bool,
     pub yaw: f32,
     pub pitch: f32,
     pub score: f32,
@@ -203,6 +209,9 @@ impl Pipeline {
                 similarity,
             });
             details.push(FaceDetail {
+                bbox: b,
+                landmarks: f.landmarks.map(|p| [p[0] / fw, p[1] / fh]),
+                in_seat,
                 yaw: pose.yaw,
                 pitch: pose.pitch,
                 score: f.score,
