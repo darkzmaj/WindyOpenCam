@@ -22,7 +22,8 @@ if (Get-Service $Name -ErrorAction SilentlyContinue) {
     sc.exe delete $Name | Out-Null
 }
 Remove-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "WindyOpenCamAgent" -ErrorAction SilentlyContinue
-Get-Process woc-agent -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process woc-agent, woc-gui -ErrorAction SilentlyContinue | Stop-Process -Force
+Remove-Item (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\WindyOpenCam.lnk") -Force -ErrorAction SilentlyContinue
 if (Test-Path $Dest) { Remove-Item $Dest -Recurse -Force }
 if ($RemoveData) {
     $data = Join-Path $env:ProgramData $Name

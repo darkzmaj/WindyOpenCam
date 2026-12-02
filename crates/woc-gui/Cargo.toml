@@ -11,6 +11,7 @@ repository.workspace = true
 woc-core.workspace = true
 woc-vision.workspace = true
 anyhow.workspace = true
+getrandom.workspace = true
 serde_json.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
 qrcode = { version = "0.15", default-features = false }
@@ -19,4 +20,4 @@ qrcode = { version = "0.15", default-features = false }
 woc-win.workspace = true
 woc-service = { path = "../woc-service" }
 windows-service = "0.8"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry"] }

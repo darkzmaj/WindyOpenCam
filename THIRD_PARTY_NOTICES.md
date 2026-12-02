@@ -158,3 +158,6 @@ License families present: (MIT OR Apache-2.0) AND Unicode-3.0, Apache-2.0, Apach
 The models are not redistributed by this project; scripts/fetch-models.ps1 downloads them, and models/*.onnx is gitignored. The SHA-256 values above were checked against the local files.
 
 **Caveat (unverified, check upstream):** the weights carry the license above, but the training data may carry research-only or other terms that the weights license does not resolve. YuNet is trained on WIDER FACE-type data; SFace on CASIA-WebFace/MS1M-type face datasets per its paper. Users must evaluate the training-data terms themselves before use or redistribution. Not verified in this audit.
+
+- **palm_detection_mediapipe_2023feb.onnx**: Google MediaPipe palm detector via OpenCV Model Zoo, Apache-2.0. SHA-256 `78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c`. https://github.com/opencv/opencv_zoo/tree/main/models/palm_detection_mediapipe
+- **handpose_estimation_mediapipe_2023feb.onnx**: Google MediaPipe hand landmark model via OpenCV Model Zoo, Apache-2.0. SHA-256 `db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c`. https://github.com/opencv/opencv_zoo/tree/main/models/handpose_estimation_mediapipe

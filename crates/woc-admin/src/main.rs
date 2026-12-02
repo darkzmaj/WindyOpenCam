@@ -719,6 +719,32 @@ mod admin {
         );
         let arg = |i: usize| args.get(i).map(String::as_str);
         match cmd {
+            // Hidden: used by woc-gui as a crash watchdog. Only ever STARTS the
+            // service (the safe direction), so it needs no TOTP.
+            "restart-after" => {
+                let pid: u32 = arg(1)
+                    .and_then(|v| v.parse().ok())
+                    .context("restart-after <pid>")?;
+                use windows::Win32::Foundation::CloseHandle;
+                use windows::Win32::System::Threading::{
+                    OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE,
+                };
+                // SAFETY: plain handle open/wait/close on a pid.
+                if let Ok(h) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+                    unsafe {
+                        WaitForSingleObject(h, INFINITE);
+                        let _ = CloseHandle(h);
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(1));
+                let s = open_service()?;
+                if s.query_status()?.current_state
+                    == windows_service::service::ServiceState::Stopped
+                {
+                    s.start::<&str>(&[])?;
+                }
+                Ok(())
+            }
             "setup" => setup(),
             "status" => status(),
             "cameras" => {

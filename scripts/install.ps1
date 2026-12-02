@@ -3,13 +3,14 @@
 #
 # Installs WindyOpenCam. Run from an elevated PowerShell:
 #   powershell -ExecutionPolicy Bypass -File scripts\install.ps1 [-Source <dir>]
-# <dir> must contain woc-service.exe, woc-agent.exe, woc-admin.exe and models\*.onnx
+# <dir> must contain woc-service.exe, woc-agent.exe, woc-admin.exe, woc-gui.exe and models\*.onnx
 # (default: target\release next to this script's parent).
 #
 # What it changes (all reversible with scripts\uninstall.ps1):
 #   - copies binaries to %ProgramFiles%\WindyOpenCam
 #   - creates the WindyOpenCam service (LocalService, service SID unrestricted,
 #     minimal privileges, delayed auto start, restart on failure)
+#   - adds an all-users Start Menu shortcut "WindyOpenCam" for woc-gui.exe
 #   - adds the agent to HKLM\...\Run (starts in each user's session at logon)
 # It does NOT touch Windows sign-in, credential providers, camera ACLs or
 # security policy. The service starts in DIAGNOSTIC mode (never locks).
@@ -26,9 +27,11 @@ $Dest = Join-Path $env:ProgramFiles $Name
 $Models = @{
     "face_detection_yunet_2023mar.onnx"   = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
     "face_recognition_sface_2021dec.onnx" = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
+    "palm_detection_mediapipe_2023feb.onnx" = "78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c"
+    "handpose_estimation_mediapipe_2023feb.onnx" = "db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c"
 }
 
-foreach ($f in "woc-service.exe", "woc-agent.exe", "woc-admin.exe") {
+foreach ($f in "woc-service.exe", "woc-agent.exe", "woc-admin.exe", "woc-gui.exe") {
     if (-not (Test-Path (Join-Path $Source $f))) { throw "missing $f in $Source (build with: cargo build --release)" }
 }
 $modelSrc = if (Test-Path (Join-Path $Source "models")) { Join-Path $Source "models" } else { Join-Path $PSScriptRoot "..\models" }
@@ -40,8 +43,11 @@ foreach ($m in $Models.Keys) {
 }
 
 if (Get-Service $Name -ErrorAction SilentlyContinue) { Stop-Service $Name -Force -ErrorAction SilentlyContinue }
+# Running binaries are locked by Windows; stop them so they can be replaced.
+Get-Process woc-agent, woc-gui -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Milliseconds 500
 New-Item -ItemType Directory -Force (Join-Path $Dest "models") | Out-Null
-Copy-Item (Join-Path $Source "woc-service.exe"), (Join-Path $Source "woc-agent.exe"), (Join-Path $Source "woc-admin.exe") $Dest -Force
+Copy-Item (Join-Path $Source "woc-service.exe"), (Join-Path $Source "woc-agent.exe"), (Join-Path $Source "woc-admin.exe"), (Join-Path $Source "woc-gui.exe") $Dest -Force
 foreach ($m in $Models.Keys) { Copy-Item (Join-Path $modelSrc $m) (Join-Path $Dest "models") -Force }
 foreach ($f in "LICENSE", "THIRD_PARTY_NOTICES.md") {
     $p = Join-Path $PSScriptRoot "..\$f"; if (Test-Path $p) { Copy-Item $p $Dest -Force }
@@ -62,7 +68,15 @@ sc.exe failure $Name reset= 86400 actions= restart/5000/restart/10000/restart/60
 New-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "WindyOpenCamAgent" `
     -Value ('"' + (Join-Path $Dest "woc-agent.exe") + '"') -PropertyType String -Force | Out-Null
 
+# All-users Start Menu shortcut for the GUI (it elevates itself via UAC).
+$lnk = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\WindyOpenCam.lnk"
+$sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+$sc.TargetPath = Join-Path $Dest "woc-gui.exe"
+$sc.WorkingDirectory = $Dest
+$sc.Description = "WindyOpenCam administration"
+$sc.Save()
+
 Start-Service $Name
 Write-Host "Installed. Service is running in DIAGNOSTIC mode (no locking)."
-Write-Host "Next (elevated):  & '$Dest\woc-admin.exe' setup   then  calibrate, enroll, diagnose 60"
+Write-Host "Next: open 'WindyOpenCam' from the Start Menu (setup, calibration, enrollment), or use woc-admin.exe from an elevated shell."
 Write-Host "Start the agent now or sign out/in:  Start-Process '$Dest\woc-agent.exe'"
