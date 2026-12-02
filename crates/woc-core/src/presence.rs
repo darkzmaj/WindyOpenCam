@@ -183,6 +183,13 @@ impl PresenceMonitor {
             (pu.enabled && self.relocks < pu.max_relocks).then(|| t_ms + pu.window_ms);
     }
 
+    /// Allows the current lock condition to fire again (used when a lock
+    /// command was not followed by an actual session lock, e.g. the agent
+    /// skipped it because someone was actively using the PC remotely).
+    pub fn unlatch(&mut self) {
+        self.latched = false;
+    }
+
     fn fire(&mut self, r: Reason) -> Option<Reason> {
         if self.latched {
             None
@@ -455,23 +462,23 @@ mod tests {
     fn rear_facing_locks_after_confirmation() {
         let mut m = monitor();
         let hit = run(&mut m, 200, 5_000, |t| obs(t, vec![], 0.6, Some(0.02)));
-        assert_eq!(hit, Some((200 + 800, Reason::RearFacing)));
+        assert_eq!(hit, Some((200 + 400, Reason::RearFacing)));
     }
 
     #[test]
     fn brief_rear_like_glitch_does_not_lock() {
         let mut m = monitor();
         assert_eq!(
-            run(&mut m, 200, 600, |t| obs(t, vec![], 0.6, Some(0.02))),
+            run(&mut m, 200, 400, |t| obs(t, vec![], 0.6, Some(0.02))),
             None
         );
         assert_eq!(
-            m.step(&obs(800, vec![face(Some(0.8), 0.0)], 0.6, None))
+            m.step(&obs(600, vec![face(Some(0.8), 0.0)], 0.6, None))
                 .state,
             State::Present
         );
         assert_eq!(
-            run(&mut m, 1_000, 1_400, |t| obs(t, vec![], 0.6, Some(0.02))),
+            run(&mut m, 800, 1_000, |t| obs(t, vec![], 0.6, Some(0.02))),
             None
         );
     }
@@ -485,7 +492,7 @@ mod tests {
             None
         );
         let hit = run(&mut m, 3_200, 6_000, |t| obs(t, vec![], 0.02, None));
-        assert_eq!(hit, Some((4_200, Reason::Absent)));
+        assert_eq!(hit, Some((3_800, Reason::Absent)));
     }
 
     #[test]

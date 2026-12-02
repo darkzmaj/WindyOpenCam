@@ -111,6 +111,21 @@ impl App {
         }
         for h in &a.frame.hands {
             let col = hand_color(classify_hand(h, a.frame.faces.first()));
+            // Say why a hand is not attributed to the face (shown at the wrist).
+            let why = match a.frame.faces.first() {
+                None => Some("face not visible while your hand is up"),
+                Some(f) => woc_core::auth::association_issue(h, f),
+            };
+            if let Some(why) = why {
+                let w = h.landmarks[0];
+                outlined_text(
+                    p,
+                    at(w[0], w[1]) + vec2(0.0, 6.0),
+                    Align2::CENTER_TOP,
+                    why,
+                    Color32::from_rgb(255, 170, 60),
+                );
+            }
             for (i, j) in HAND_BONES {
                 let (u, v) = (h.landmarks[i], h.landmarks[j]);
                 p.line_segment([at(u[0], u[1]), at(v[0], v[1])], Stroke::new(2.0, col));
@@ -1269,9 +1284,9 @@ impl App {
         }
         ui.horizontal(|ui| {
             mark(ui, steps[1]);
-            ui.label(RichText::new("2. Keep your hand down").strong());
+            ui.label(RichText::new("2. Show your hand: fist or open, next to your face").strong());
         });
-        ui.weak("   a no-thumbs-up baseline must be seen first");
+        ui.weak("   your hand must be seen NOT doing a thumbs-up first (anti-photo check)");
         ui.horizontal(|ui| {
             mark(ui, steps[2]);
             ui.label(RichText::new("3. Give a clear thumbs-up and hold it").strong());

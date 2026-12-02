@@ -219,7 +219,9 @@ pub fn hold_text(h: Hold) -> &'static str {
         Hold::MultipleFaces => "More than one face is visible: only you may be in view.",
         Hold::WrongIdentity => "The face is not recognised as the owner.",
         Hold::FaceNotFresh => "Face not re-verified recently: look straight at the camera.",
-        Hold::ForeignHand => "That thumbs-up is not attached to your face.",
+        Hold::ForeignHand => {
+            "A hand in view is not attached to your face: hold it next to your cheek or chin."
+        }
         Hold::NoLiveness => "Not enough natural face movement detected: move slightly.",
         Hold::CameraIntegrity => "Camera integrity problem (frozen or unexpected feed).",
         Hold::Stalled => "No progress for too long: progress was reset.",
@@ -230,8 +232,8 @@ pub fn phase_hint(p: AuthPhase) -> &'static str {
     match p {
         AuthPhase::Inactive => "Press Start test to simulate a locked session.",
         AuthPhase::WaitingForFace => "Look straight at the camera so your face can be verified.",
-        AuthPhase::NeedRelease => "Lower your hand first, then give a fresh thumbs-up.",
-        AuthPhase::Baseline => "Face verified. Keep your hand down for a moment.",
+        AuthPhase::NeedRelease => "Show a fist or open hand first, then turn it into a thumbs-up.",
+        AuthPhase::Baseline => "Face verified. Raise your hand next to your face as a FIST or OPEN hand (not a thumbs-up yet).",
         AuthPhase::Confirming => "Hold the thumbs-up steady.",
         AuthPhase::Authorized => "Authorized.",
     }
@@ -577,7 +579,7 @@ mod tests {
     #[test]
     fn confirm_times() {
         let p = PresenceConfig::default();
-        assert_eq!(confirm_ms_for(State::RearCandidate, &p), Some(750));
+        assert_eq!(confirm_ms_for(State::RearCandidate, &p), Some(400));
         assert_eq!(confirm_ms_for(State::Present, &p), None);
         assert_eq!(fraction(375, 750), 0.5);
         assert_eq!(fraction(5000, 750), 1.0);
@@ -754,7 +756,7 @@ mod tests {
         assert_eq!(auth_steps(AuthPhase::Confirming), [Done, Done, Active]);
         assert_eq!(auth_steps(AuthPhase::Authorized), [Done; 3]);
         assert!(hold_text(Hold::ForeignHand).contains("not attached"));
-        assert!(phase_hint(AuthPhase::NeedRelease).contains("Lower your hand"));
+        assert!(phase_hint(AuthPhase::NeedRelease).contains("fist or open hand"));
         assert_eq!(hold_text(Hold::None), "");
         assert_eq!(
             auth_face_color(&auth_face(), 0.45),

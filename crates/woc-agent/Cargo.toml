@@ -14,4 +14,4 @@ anyhow.workspace = true
 [target.'cfg(windows)'.dependencies]
 woc-win.workspace = true
 woc-service = { path = "../woc-service" }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Security"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Security", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }

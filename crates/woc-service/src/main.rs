@@ -111,6 +111,7 @@ mod svc {
     const STORM_COUNT: u32 = 3;
     const STORM_SUSPEND_MS: u64 = 3_600_000;
     const MAX_CLIENTS: usize = 16;
+    const LOCK_RETRY_MS: u64 = 3_000;
 
     /// Sends to all clients; returns how many in `session` received it.
     fn broadcast(clients: &Clients, line: &str, session: u32) -> usize {
@@ -273,6 +274,7 @@ mod svc {
         let mut last_analyse = Instant::now() - frame_interval;
         let mut last_unlock_ms: Option<u64> = None;
         let mut quick_relocks = 0u32;
+        let mut lock_sent_ms: Option<u64> = None;
         let mut suspended_until: Option<u64> = None;
         if paused {
             pipeline.monitor.on_session_locked();
@@ -334,6 +336,16 @@ mod svc {
                 Ok(Ctl::Locked(id))
                     if id == monitored || id == woc_win::session::active_console_session_id() =>
                 {
+                    // Storm guard counts only real locks that we caused shortly after an unlock.
+                    let t = now_ms();
+                    if lock_sent_ms.is_some_and(|s| t.saturating_sub(s) < 5_000) {
+                        if last_unlock_ms.is_some_and(|u| t.saturating_sub(u) < STORM_WINDOW_MS) {
+                            quick_relocks += 1;
+                        } else {
+                            quick_relocks = 0;
+                        }
+                    }
+                    lock_sent_ms = None;
                     paused = true;
                     pipeline.monitor.on_session_locked();
                     if let (true, Some(n)) = (auth_enabled, new_nonce()) {
@@ -448,6 +460,12 @@ mod svc {
                 ));
                 last_state = Some(assessment.state);
             }
+            // A lock command not followed by a session lock (skipped by the agent
+            // because of active input) is retried while the condition persists.
+            if lock_sent_ms.is_some_and(|s| now_ms().saturating_sub(s) >= LOCK_RETRY_MS) {
+                lock_sent_ms = None;
+                pipeline.monitor.unlatch();
+            }
             if let Some(reason) = assessment.lock {
                 let tag = serde_json::to_string(&reason).unwrap_or_default();
                 // Lock-storm guard: repeated locks shortly after each unlock mean
@@ -468,14 +486,9 @@ mod svc {
                         })
                         .unwrap_or(0);
                     log.log(&format!("LOCK reason={tag} agents={n}"));
-                    // Count only delivered locks for the storm guard.
-                    if n > 0 {
-                        if last_unlock_ms.is_some_and(|u| t.saturating_sub(u) < STORM_WINDOW_MS) {
-                            quick_relocks += 1;
-                        } else {
-                            quick_relocks = 0;
-                        }
-                    }
+                    // If no session lock follows (agent skipped it: someone is
+                    // actively using the PC, e.g. remote control), retry later.
+                    lock_sent_ms = Some(t);
                     if n == 0 {
                         log.log("WARN no session agent connected; cannot lock");
                     }

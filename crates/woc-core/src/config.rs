@@ -94,8 +94,8 @@ pub struct PresenceConfig {
 impl Default for PresenceConfig {
     fn default() -> Self {
         Self {
-            rear_confirm_ms: 750,
-            absent_confirm_ms: 1000,
+            rear_confirm_ms: 400,
+            absent_confirm_ms: 500,
             absent_enter: 0.08,
             absent_exit: 0.15,
             rear_threshold: 0.10,

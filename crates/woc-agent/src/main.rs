@@ -22,6 +22,23 @@ mod agent {
     use woc_service::store;
 
     const MAX_LINE: usize = 256;
+    /// Keyboard/mouse input this recent means someone is actively using the
+    /// session (locally or through remote control), so a camera-based lock is
+    /// skipped; the service retries while the lock condition persists.
+    const ACTIVE_INPUT_MS: u32 = 2_000;
+
+    fn ms_since_last_input() -> Option<u32> {
+        use windows::Win32::System::SystemInformation::GetTickCount;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        let mut li = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // SAFETY: li is a properly sized LASTINPUTINFO.
+        unsafe { GetLastInputInfo(&mut li) }
+            .as_bool()
+            .then(|| unsafe { GetTickCount() }.wrapping_sub(li.dwTime))
+    }
 
     fn single_instance() -> bool {
         use windows::core::w;
@@ -110,6 +127,12 @@ mod agent {
                     loop {
                         match conn.recv_line(MAX_LINE) {
                             Ok(l) if l.starts_with("lock ") => {
+                                if let Some(idle) =
+                                    ms_since_last_input().filter(|&i| i < ACTIVE_INPUT_MS)
+                                {
+                                    log.log(&format!("lock ({}) skipped: active input {idle} ms ago (in use, e.g. remote control)", &l[5..]));
+                                    continue;
+                                }
                                 let r = woc_win::session::lock_workstation();
                                 log.log(&format!(
                                     "lock ({}) -> {:?}",

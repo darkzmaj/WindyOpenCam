@@ -222,23 +222,41 @@ pub fn thumbs_up(h: &HandObs) -> Option<f32> {
     Some(conf.clamp(0.0, 1.0))
 }
 
-/// Whether a hand plausibly belongs to the person with face `f`: the hand is
-/// beside/below the face within arm's reach, and its size is consistent
-/// with being at a similar distance from the camera.
-pub fn hand_belongs_to(h: &HandObs, f: &AuthFace) -> bool {
+/// Why a hand is NOT attributed to the person with face `f`, or `None` if it
+/// plausibly belongs to them: the wrist is beside/below the face (a thumbs-up
+/// held next to the cheek or chin), within reach, and the hand size matches a
+/// hand at a similar distance from the camera (a hand held closer appears up
+/// to ~1.8x the face height).
+pub fn association_issue(h: &HandObs, f: &AuthFace) -> Option<&'static str> {
     let p = &h.landmarks;
     let [fx, fy, fw, fh] = f.bbox;
-    if fw <= 0.0 || fh <= 0.0 {
-        return false;
+    if fw <= 0.0 || fh <= 0.0 || p.iter().flatten().any(|v| !v.is_finite()) {
+        return Some("invalid geometry");
     }
-    let (fcx, fcy) = (fx + fw / 2.0, fy + fh / 2.0);
+    let fcx = fx + fw / 2.0;
     let wrist = p[lm::WRIST];
     let scale = ((wrist[0] - p[9][0]).powi(2) + (wrist[1] - p[9][1]).powi(2)).sqrt();
-    let _ = fcy;
-    let size_ok = (0.35 * fh..=1.3 * fh).contains(&scale);
-    let horiz_ok = (wrist[0] - fcx).abs() <= 1.3 * fw;
-    let vert_ok = wrist[1] >= fy + 0.5 * fh && wrist[1] <= fy + fh + 3.0 * fh;
-    size_ok && horiz_ok && vert_ok
+    if scale < 0.35 * fh {
+        return Some("hand too small for your distance (further away than your face)");
+    }
+    if scale > 1.8 * fh {
+        return Some("hand too large (much closer to the camera than your face)");
+    }
+    if (wrist[0] - fcx).abs() > 1.8 * fw {
+        return Some("hand too far to the side of your face");
+    }
+    if wrist[1] < fy {
+        return Some("wrist above your face");
+    }
+    if wrist[1] > fy + fh + 3.0 * fh {
+        return Some("hand too low");
+    }
+    None
+}
+
+/// Whether a hand plausibly belongs to the person with face `f`.
+pub fn hand_belongs_to(h: &HandObs, f: &AuthFace) -> bool {
+    association_issue(h, f).is_none()
 }
 
 fn iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
