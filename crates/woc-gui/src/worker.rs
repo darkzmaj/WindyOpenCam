@@ -722,11 +722,15 @@ impl Worker {
     }
 
     fn record_enroll(&mut self, secs: u64) {
+        const ENROLL_MIN_SCORE: f32 = 0.7;
+        const ENROLL_MAX_YAW: f32 = 45.0;
         if self.run.as_ref().is_none_or(|r| r.task != Task::Enroll) {
             return self.emit(Event::EnrollDone(Err("Enrollment is not active".into())));
         }
         let samples = std::cell::RefCell::new(Vec::<Vec<f32>>::new());
         let (mut last, mut multi) = (0u64, 0u32);
+        // Rejection reasons, so the user is told what to change.
+        let (mut no_face, mut dim, mut turned, mut max_yaw) = (0u32, 0u32, 0u32, 0f32);
         let r = self.capture(secs, &|| samples.borrow().len(), |p, rgb, w, h, t| {
             if t < last + 300 || samples.borrow().len() >= 15 {
                 return;
@@ -736,24 +740,55 @@ impl Worker {
                 height: h,
                 data: rgb,
             };
-            let Ok(faces) = p.detector().detect(&img, 0.9) else {
+            let Ok(faces) = p.detector().detect(&img, 0.5) else {
                 return;
             };
             if faces.len() > 1 {
                 multi += 1;
                 return;
             }
-            if let Some(f) = faces.first() {
-                if estimate_pose(f).yaw.abs() <= 20.0 {
-                    if let Ok(e) = p.recognizer().embed(&img, f) {
-                        samples.borrow_mut().push(e.to_vec());
-                        last = t;
-                    }
-                }
+            let Some(f) = faces.first() else {
+                no_face += 1;
+                return;
+            };
+            if f.score < ENROLL_MIN_SCORE {
+                dim += 1;
+                return;
+            }
+            let yaw = estimate_pose(f).yaw.abs();
+            if yaw > ENROLL_MAX_YAW {
+                turned += 1;
+                max_yaw = max_yaw.max(yaw);
+                return;
+            }
+            if let Ok(e) = p.recognizer().embed(&img, f) {
+                samples.borrow_mut().push(e.to_vec());
+                last = t;
             }
         });
         match r {
-            Ok(()) => self.emit(Event::EnrollDone(Ok((samples.into_inner(), multi)))),
+            Ok(()) => {
+                let samples = samples.into_inner();
+                if samples.len() < 5 {
+                    let mut why = format!("Only {} usable frames (need 5).", samples.len());
+                    if no_face > 0 {
+                        why += &format!(" No face found in {no_face} frames - sit in view.");
+                    }
+                    if dim > 0 {
+                        why += &format!(
+                            " Face too unclear in {dim} frames - add light in front of you."
+                        );
+                    }
+                    if turned > 0 {
+                        why += &format!(" Head turned too far in {turned} frames (up to {max_yaw:.0} deg) - look straight into the camera.");
+                    }
+                    if multi > 0 {
+                        why += &format!(" {multi} frames had more than one face.");
+                    }
+                    return self.emit(Event::EnrollDone(Err(why)));
+                }
+                self.emit(Event::EnrollDone(Ok((samples, multi))))
+            }
             Err(e) => self.rec_failed(e),
         }
     }

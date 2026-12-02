@@ -822,7 +822,7 @@ impl App {
         ui.add_space(6.0);
         match self.enroll.phase {
             Phase::Ready => {
-                ui.label(RichText::new("Sit alone in front of the camera, face the screen, and move your head slightly.").size(18.0));
+                ui.label(RichText::new("Sit alone, look straight INTO THE CAMERA lens, and move your head very slightly.").size(18.0));
                 ui.label("About 8 seconds. Only 128-number embeddings are stored, never images.");
                 ui.add_space(6.0);
                 if ui

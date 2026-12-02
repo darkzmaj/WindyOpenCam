@@ -128,7 +128,7 @@ impl Default for RecognitionConfig {
         Self {
             match_threshold: 0.45,
             unknown_threshold: 0.25,
-            frontal_max_yaw: 25.0,
+            frontal_max_yaw: 45.0,
             min_face_score: 0.8,
         }
     }

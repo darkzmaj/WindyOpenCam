@@ -130,8 +130,19 @@ pub fn save_calibration(cal: &Calibration, rear: Option<(RearFeature, f32)>) -> 
 
 pub fn save_enrollment(samples: Vec<Vec<f32>>) -> Result<()> {
     let mut s = secrets()?;
+    let enrolling = !samples.is_empty();
     s.owner_templates = samples;
-    store::save_service_secrets(&s)
+    store::save_service_secrets(&s)?;
+    // v0.1 configs used a 25 deg identity gate, too narrow for an off-centre
+    // camera (the owner looking at the screen is never "frontal"). Raise it
+    // to the current default when enrolling.
+    let mut cfg = load_cfg(&s)?;
+    let wanted = woc_core::config::RecognitionConfig::default().frontal_max_yaw;
+    if enrolling && cfg.recognition.frontal_max_yaw < wanted {
+        cfg.recognition.frontal_max_yaw = wanted;
+        store::save_config(&cfg, &mac_key(&s)?)?;
+    }
+    Ok(())
 }
 
 pub fn forget_face() -> Result<()> {
