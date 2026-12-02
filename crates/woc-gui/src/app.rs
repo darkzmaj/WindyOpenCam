@@ -398,7 +398,7 @@ impl App {
             }
             Event::Failed(m) => {
                 self.wstate = WState::Failed(m);
-                self.cal = CalUi::default();
+                self.reset_cal_unless_finished();
                 self.enroll = EnrollUi::default();
             }
             Event::Note(n) => self.note = Some(n),
@@ -446,6 +446,14 @@ impl App {
         }
     }
 
+    /// An in-progress wizard cannot continue without the camera, but a finished,
+    /// unsaved result must survive tab switches until saved or "Start over".
+    fn reset_cal_unless_finished(&mut self) {
+        if self.cal.outcome.is_none() || self.cal.saved {
+            self.cal = CalUi::default();
+        }
+    }
+
     /// Starts/stops the camera worker to match the visible tab.
     fn sync_camera(&mut self, ctx: &egui::Context) {
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
@@ -458,7 +466,7 @@ impl App {
             return;
         }
         self.cur_task = want;
-        self.cal = CalUi::default();
+        self.reset_cal_unless_finished();
         self.enroll = EnrollUi::default();
         self.note = None;
         match want {
