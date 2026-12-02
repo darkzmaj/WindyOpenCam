@@ -317,7 +317,9 @@ mod tests {
             c.send_line(&format!("echo:{l}")).unwrap();
             assert!(c.recv_line(8).is_err()); // oversize line rejected
             loop {
-                let mut c2 = srv.accept().unwrap();
+                // A probe that connects and closes at once makes accept fail
+                // (ERROR_NO_DATA); the service loop retries, so does the test.
+                let Ok(mut c2) = srv.accept() else { continue };
                 if let Ok(l) = c2.recv_line(64) {
                     assert_eq!(l, "second");
                     break;

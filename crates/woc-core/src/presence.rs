@@ -249,7 +249,10 @@ impl PresenceMonitor {
         let faces: Vec<&FaceObs> = o
             .faces
             .iter()
-            .filter(|f| f.score >= r.min_face_score && f.bbox.iter().all(|v| v.is_finite()))
+            .filter(|f| {
+                f.score >= p.presence_face_score.min(r.min_face_score)
+                    && f.bbox.iter().all(|v| v.is_finite())
+            })
             .collect();
         let is_unknown = |f: &FaceObs| {
             f.similarity.is_some_and(|s| s < r.unknown_threshold)

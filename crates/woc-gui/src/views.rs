@@ -984,6 +984,17 @@ impl App {
             );
             ui.end_row();
         }
+        ui.collapsing("Camera", |ui| {
+            egui::Grid::new("camera").num_columns(2).show(ui, |ui| {
+                ui.label("Analysis rate (fps)")
+                    .on_hover_text("Frames analysed per second. Higher = smoother tracking and faster reactions, more CPU");
+                ui.add(egui::DragValue::new(&mut c.camera.analysis_fps).range(1..=30));
+                ui.end_row();
+                ui.label("Capture rate (fps)").on_hover_text("Rate requested from the camera; must be >= analysis rate");
+                ui.add(egui::DragValue::new(&mut c.camera.capture_fps).range(1..=60));
+                ui.end_row();
+            });
+        });
         ui.collapsing("Key presence", |ui| {
             egui::Grid::new("presence").num_columns(2).show(ui, |ui| {
                 let p = &mut c.presence;
@@ -1014,6 +1025,13 @@ impl App {
                     &mut p.absent_exit,
                     0.0..=1.0,
                     "Body presence above this = seat occupied",
+                );
+                f(
+                    ui,
+                    "Face counts as present from",
+                    &mut p.presence_face_score,
+                    0.2..=1.0,
+                    "Detector confidence at which a (lowered or partly hidden) face still counts as you being there. Lower = fewer locks when looking down",
                 );
                 f(
                     ui,

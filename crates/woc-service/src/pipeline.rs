@@ -266,7 +266,12 @@ impl Pipeline {
             height: h,
             data: rgb,
         };
-        let (faces, rear_feats) = match self.frame_features(&img, cfg.recognition.min_face_score) {
+        // Weaker faces (looking down, partly hidden) still count as presence.
+        let presence_score = cfg
+            .presence
+            .presence_face_score
+            .min(cfg.recognition.min_face_score);
+        let (faces, rear_feats) = match self.frame_features(&img, presence_score) {
             Ok(f) => f,
             Err(_) => {
                 return (
@@ -300,16 +305,19 @@ impl Pipeline {
                 );
                 cx >= r[0] && cx <= r[0] + r[2] && cy >= r[1] && cy <= r[1] + r[3]
             });
-            let similarity =
-                if in_seat && embed_due && pose.yaw.abs() <= cfg.recognition.frontal_max_yaw {
-                    embedded = true;
-                    self.rec
-                        .embed(&img, f)
-                        .ok()
-                        .and_then(|e| best_similarity(&e, &self.templates))
-                } else {
-                    None
-                };
+            let similarity = if in_seat
+                && embed_due
+                && f.score >= cfg.recognition.min_face_score
+                && pose.yaw.abs() <= cfg.recognition.frontal_max_yaw
+            {
+                embedded = true;
+                self.rec
+                    .embed(&img, f)
+                    .ok()
+                    .and_then(|e| best_similarity(&e, &self.templates))
+            } else {
+                None
+            };
             let b = [
                 f.bbox[0] / fw,
                 f.bbox[1] / fh,

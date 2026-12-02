@@ -51,8 +51,8 @@ impl Default for CameraConfig {
             device: None,
             width: 640,
             height: 480,
-            capture_fps: 15,
-            analysis_fps: 5,
+            capture_fps: 30,
+            analysis_fps: 15,
         }
     }
 }
@@ -73,6 +73,9 @@ pub struct PresenceConfig {
     /// classified as rear-facing. Set by calibration; 0 disables.
     #[serde(alias = "rear_skin_max")] // name used by v0.1 configs
     pub rear_threshold: f32,
+    /// Detector score from which a face counts as "someone is there" (looking
+    /// down, partly hidden). Identity still needs `recognition.min_face_score`.
+    pub presence_face_score: f32,
     /// Bounded timeout: body present, no face visible, not classified rear-facing.
     pub uncertain_max_ms: u64,
     pub camera_fail_ms: u64,
@@ -99,6 +102,7 @@ impl Default for PresenceConfig {
             absent_enter: 0.08,
             absent_exit: 0.15,
             rear_threshold: 0.10,
+            presence_face_score: 0.5,
             uncertain_max_ms: 120_000,
             camera_fail_ms: 5_000,
             camera_fail_policy: CameraFailPolicy::Lock,
@@ -236,6 +240,11 @@ impl Config {
         check(
             unit(p.absent_enter) && unit(p.absent_exit) && p.absent_enter < p.absent_exit,
             "absent_enter < absent_exit, both in 0..1",
+            &mut e,
+        );
+        check(
+            unit(p.presence_face_score) && p.presence_face_score >= 0.2,
+            "presence_face_score must be 0.2..=1",
             &mut e,
         );
         check(
