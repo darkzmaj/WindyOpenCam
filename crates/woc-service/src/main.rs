@@ -204,16 +204,25 @@ mod svc {
         let cfg = match store::load_config(key.as_deref()) {
             Ok(c) => c,
             Err(e) => {
-                // Tampered/invalid config: fall back to defaults. If the system
-                // was calibrated, keep enforcing (an attacker must not be able to
-                // disable locking by corrupting the file).
-                log.log(&format!("ERROR {e:#}; using defaults"));
+                // Tampered (MAC mismatch): keep enforcing if calibrated, so an
+                // attacker cannot disable locking by corrupting the file.
+                // MAC-valid but unparseable (schema change after an update):
+                // report-only defaults, never surprise-lock the owner.
+                let tampered = e.downcast_ref::<store::ConfigTampered>().is_some();
+                log.log(&format!(
+                    "ERROR {e:#}; using defaults ({})",
+                    if tampered {
+                        "tamper policy"
+                    } else {
+                        "diagnostic"
+                    }
+                ));
                 let mut c = Config::default();
                 let cal = secrets.as_ref().and_then(|s| {
                     serde_json::from_str::<woc_core::calibration::Calibration>(&s.calibration_json)
                         .ok()
                 });
-                if let Some(cal) = cal {
+                if let (true, Some(cal)) = (tampered, cal) {
                     c.mode = Mode::Enforce;
                     c.presence.rear_threshold = cal.rear_threshold.unwrap_or(0.0);
                     // keep calibrated threshold

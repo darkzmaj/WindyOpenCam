@@ -71,6 +71,7 @@ pub struct PresenceConfig {
     /// Rear-evidence value (calibrated signal, see `calibration::RearFeature`)
     /// at or below which, with no face visible and a body present, the head is
     /// classified as rear-facing. Set by calibration; 0 disables.
+    #[serde(alias = "rear_skin_max")] // name used by v0.1 configs
     pub rear_threshold: f32,
     /// Bounded timeout: body present, no face visible, not classified rear-facing.
     pub uncertain_max_ms: u64,
@@ -366,6 +367,16 @@ mod tests {
     fn toml_roundtrip() {
         let c = Config::default();
         assert_eq!(Config::from_toml(&c.to_toml()).unwrap(), c);
+    }
+
+    #[test]
+    fn accepts_v01_rear_skin_max_name() {
+        let c = Config::from_toml(
+            "[presence]
+rear_skin_max = 0.0",
+        )
+        .unwrap();
+        assert_eq!(c.presence.rear_threshold, 0.0);
     }
 
     #[test]

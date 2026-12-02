@@ -187,6 +187,16 @@ pub fn save_admin_secrets(s: &AdminSecrets) -> Result<()> {
 
 /// Loads and validates the config. With `mac_key`, the MAC must verify.
 /// A missing config file yields the (diagnostic-mode) defaults.
+/// Marker error: config.toml does not match its MAC (modified outside woc-admin).
+#[derive(Debug)]
+pub struct ConfigTampered;
+impl std::fmt::Display for ConfigTampered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("config MAC mismatch: config.toml was modified outside woc-admin")
+    }
+}
+impl std::error::Error for ConfigTampered {}
+
 pub fn load_config(mac_key: Option<&[u8]>) -> Result<Config> {
     let Some(bytes) = read_bounded(&config_path())? else {
         return Ok(Config::default());
@@ -197,11 +207,10 @@ pub fn load_config(mac_key: Option<&[u8]>) -> Result<Config> {
         bail!("config.toml or its directory is not owned by SYSTEM/Administrators; ignoring it");
     }
     if let Some(k) = mac_key {
-        let mac = read_bounded(&config_mac_path())?.context("config.mac missing")?;
-        let mac = woc_core::unhex(String::from_utf8_lossy(&mac).trim())
-            .context("config.mac malformed")?;
+        let mac = read_bounded(&config_mac_path())?.ok_or(ConfigTampered)?;
+        let mac = woc_core::unhex(String::from_utf8_lossy(&mac).trim()).ok_or(ConfigTampered)?;
         if !verify_config_mac(k, &bytes, &mac) {
-            bail!("config MAC mismatch: config.toml was modified outside woc-admin");
+            return Err(ConfigTampered.into());
         }
     }
     Config::from_toml(std::str::from_utf8(&bytes).context("config is not UTF-8")?)

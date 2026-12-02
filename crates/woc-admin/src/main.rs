@@ -745,6 +745,16 @@ mod admin {
                 }
                 Ok(())
             }
+            // Rewrites config.toml in the current schema after an update. The
+            // MAC over the old bytes is verified first and values are unchanged,
+            // so this is not a settings change and needs no TOTP.
+            "migrate-config" => {
+                let s = service_secrets()?;
+                let c = load_cfg(&s)?;
+                store::save_config(&c, &mac_key(&s)?)?;
+                println!("config.toml migrated to the current format (values unchanged).");
+                Ok(())
+            }
             "setup" => setup(),
             "status" => status(),
             "cameras" => {
