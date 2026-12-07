@@ -313,6 +313,16 @@ impl App {
                 if ui.small_button("Refresh").clicked() {
                     self.refresh_camera();
                 }
+                // The pinned camera is gone (replaced/unplugged): offer to pin the connected one.
+                if self.camera.is_none() && self.busy == 0 && ui.button("Use new camera").clicked()
+                {
+                    self.spawn_job(Job::Repin, || {
+                        let name = crate::data::repin_camera()?;
+                        Ok(format!(
+                            "Camera pinned: {name}. Now recalibrate and re-enroll."
+                        ))
+                    });
+                }
             });
             let cal = self.snap.calibrated();
             status_row(
@@ -996,8 +1006,24 @@ impl App {
             });
         });
         ui.collapsing("Key presence", |ui| {
+            ui.checkbox(&mut c.presence.leave_only, "Lock only when I am fully out of camera view")
+                .on_hover_text("Locks only when no face is visible and the seat no longer looks like you. Ignores head turns, unmatched faces, camera loss and the after-unlock check");
             egui::Grid::new("presence").num_columns(2).show(ui, |ui| {
                 let p = &mut c.presence;
+                ms(
+                    ui,
+                    "Gone after no face for",
+                    &mut p.no_face_ms,
+                    2_000..=600_000,
+                    "Lock-only-when-not-in-view mode: no face visible at all for this long locks",
+                );
+                f(
+                    ui,
+                    "Seat change counted as gone",
+                    &mut p.gone_change,
+                    0.05..=1.0,
+                    "How different the seat must look compared with when you were last seen. Looking away changes little; higher = fewer false locks",
+                );
                 ms(
                     ui,
                     "Rear-facing confirm",
@@ -1113,6 +1139,11 @@ impl App {
                     2_000..=120_000,
                     "Owner must be recognised within this time or the PC re-locks",
                 );
+                ui.label("Require thumbs-up after unlock").on_hover_text(
+                    "Owner face AND a fresh thumbs-up within the window, or the PC re-locks",
+                );
+                ui.checkbox(&mut u.require_thumbs_up, "");
+                ui.end_row();
                 ui.label("Max consecutive re-locks");
                 ui.add(egui::DragValue::new(&mut u.max_relocks).range(1..=10));
                 ui.end_row();

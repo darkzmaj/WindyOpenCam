@@ -38,6 +38,9 @@ pub struct Observation {
     pub body_presence: f32,
     /// Skin fraction in the last known head region; `None` if unknown.
     pub rear_evidence: Option<f32>,
+    /// 0..1 fraction of the seat region that differs from the last frame in
+    /// which the owner was visible; `None` without such a frame.
+    pub seat_change: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -106,6 +109,8 @@ pub struct PresenceMonitor {
     rear_since: Option<u64>,
     intruder_since: Option<u64>,
     intruder_evals: u32,
+    /// Start of the current stretch with no face visible at all (leave-only mode).
+    no_face_since: Option<u64>,
     /// Start of the current stretch without a verified/tracked owner while
     /// someone is present (no face, or, when enrolled, unverified faces).
     unverified_since: Option<u64>,
@@ -113,6 +118,9 @@ pub struct PresenceMonitor {
     relocks: u32,
     latched: bool,
     locked: bool,
+    /// Unlocked with nobody in front of the camera (remote control, e.g.
+    /// TeamViewer): no absence lock until a face is seen at the desk again.
+    remote_hold: bool,
 }
 
 /// Confident non-matches needed before an intruder lock (one bad frame is not enough).
@@ -132,11 +140,13 @@ impl PresenceMonitor {
             rear_since: None,
             intruder_since: None,
             intruder_evals: 0,
+            no_face_since: None,
             unverified_since: None,
             verify_deadline: None,
             relocks: 0,
             latched: false,
             locked: false,
+            remote_hold: false,
         }
     }
 
@@ -156,6 +166,7 @@ impl PresenceMonitor {
         self.intruder_since = None;
         self.intruder_evals = 0;
         self.unverified_since = None;
+        self.no_face_since = None;
         self.latched = false;
     }
 
@@ -176,11 +187,30 @@ impl PresenceMonitor {
     /// The user unlocked through native Windows authentication.
     pub fn on_session_unlocked(&mut self, t_ms: u64) {
         self.locked = false;
+        self.remote_hold = true; // cleared by the first face (a local unlock shows one)
         self.reset_timers();
         self.body_present = true;
         let pu = &self.cfg.post_unlock;
         self.verify_deadline =
-            (pu.enabled && self.relocks < pu.max_relocks).then(|| t_ms + pu.window_ms);
+            (pu.enabled && !self.cfg.presence.leave_only && self.relocks < pu.max_relocks)
+                .then(|| t_ms + pu.window_ms);
+    }
+
+    /// True while a post-unlock window still waits for a thumbs-up confirmation.
+    pub fn thumbs_gate_pending(&self) -> bool {
+        self.verify_deadline.is_some() && self.cfg.post_unlock.require_thumbs_up
+    }
+
+    /// The owner confirmed this unlock (face + thumbs-up).
+    pub fn confirm_unlock(&mut self) {
+        if self.verify_deadline.take().is_some() {
+            self.relocks = 0;
+        }
+    }
+
+    /// Falls back to face-only confirmation (thumbs-up check unavailable).
+    pub fn disable_thumbs_gate(&mut self) {
+        self.cfg.post_unlock.require_thumbs_up = false;
     }
 
     /// Allows the current lock condition to fire again (used when a lock
@@ -191,7 +221,12 @@ impl PresenceMonitor {
     }
 
     fn fire(&mut self, r: Reason) -> Option<Reason> {
-        if self.latched {
+        // Leave-only mode: lock only when nobody is in view. A badly matched
+        // face (head turned/low/high) must not count as an intruder.
+        if self.latched
+            || (self.cfg.presence.leave_only && r != Reason::Absent)
+            || (self.remote_hold && r == Reason::Absent)
+        {
             None
         } else {
             self.latched = true;
@@ -254,6 +289,9 @@ impl PresenceMonitor {
                     && f.bbox.iter().all(|v| v.is_finite())
             })
             .collect();
+        if !faces.is_empty() {
+            self.remote_hold = false;
+        }
         let is_unknown = |f: &FaceObs| {
             f.similarity.is_some_and(|s| s < r.unknown_threshold)
                 && f.yaw.abs() <= r.frontal_max_yaw
@@ -295,7 +333,7 @@ impl PresenceMonitor {
 
         // Post-unlock verification window (needs a real match, not tracking).
         if let Some(deadline) = self.verify_deadline {
-            if verified.is_some() {
+            if verified.is_some() && !self.cfg.post_unlock.require_thumbs_up {
                 self.verify_deadline = None;
                 self.relocks = 0;
             } else if t >= deadline {
@@ -328,6 +366,7 @@ impl PresenceMonitor {
         if !faces.is_empty() {
             self.absent_since = None;
             self.rear_since = None;
+            self.no_face_since = None;
             if let Some(since) = self.intruder_since {
                 let held = t.saturating_sub(since);
                 let lock =
@@ -367,6 +406,25 @@ impl PresenceMonitor {
             return mk(State::AbsentCandidate, lock, false, false, held);
         }
         self.absent_since = None;
+        if p.leave_only {
+            // No face at all for no_face_ms AND the seat no longer looks like it
+            // did with the owner in it: gone. Looking away keeps the body there.
+            // The timer only runs while the seat keeps looking different, so a
+            // brief change (leaning, turning) restarts it. No reference (owner
+            // never seen yet) never counts as gone: no false locks.
+            let seat_changed = o
+                .seat_change
+                .is_some_and(|d| d.is_finite() && d >= p.gone_change);
+            if !seat_changed {
+                self.no_face_since = None;
+            }
+            let held = Self::held(&mut self.no_face_since, t);
+            if held >= p.no_face_ms && seat_changed {
+                let lock = self.fire(Reason::Absent);
+                return mk(State::AbsentCandidate, lock, false, true, held);
+            }
+            return mk(State::LookingAway, None, false, true, held);
+        }
         let unverified = Self::held(&mut self.unverified_since, t);
         // rear_threshold <= 0 disables rear detection (calibration could not separate it).
         if p.rear_threshold > 0.0
@@ -413,6 +471,7 @@ mod tests {
             faces,
             body_presence: body,
             rear_evidence: skin,
+            seat_change: None,
         }
     }
     /// Runs frames every 200 ms from `from` to `to`; returns the first lock.
@@ -619,6 +678,146 @@ mod tests {
         assert_eq!(
             run(&mut m, 400_000, 420_000, unknown_face).map(|h| h.1),
             Some(Reason::UnverifiedUnlock)
+        );
+    }
+
+    #[test]
+    fn post_unlock_thumbs_gate_needs_confirmation() {
+        let mut c = Config::default();
+        c.post_unlock.enabled = true;
+        c.post_unlock.require_thumbs_up = true;
+        let mut m = PresenceMonitor::new(c);
+        let owner = |t| obs(t, vec![face(Some(0.9), 0.0)], 0.6, None);
+        // Owner face alone does not confirm: re-locks at the deadline.
+        m.on_session_unlocked(0);
+        assert!(m.thumbs_gate_pending());
+        assert_eq!(
+            run(&mut m, 0, 20_000, owner).map(|h| h.1),
+            Some(Reason::UnverifiedUnlock)
+        );
+        m.on_session_locked();
+        // Confirmed (thumbs-up seen): no re-lock.
+        m.on_session_unlocked(100_000);
+        m.step(&owner(101_000));
+        m.confirm_unlock();
+        assert!(!m.thumbs_gate_pending());
+        assert_eq!(run(&mut m, 101_200, 120_000, owner), None);
+    }
+
+    #[test]
+    fn leave_only_no_face_alone_is_not_gone() {
+        let mut c = Config::default();
+        c.presence.leave_only = true;
+        let mut m = PresenceMonitor::new(c);
+        m.step(&obs(0, vec![face(Some(0.9), 0.0)], 0.6, None));
+        // No face but no seat reference: never a lock (no false locks).
+        assert_eq!(
+            run(&mut m, 200, 60_000, |t| obs(t, vec![], 0.6, None)),
+            None
+        );
+    }
+
+    #[test]
+    fn remote_unlock_with_nobody_in_view_does_not_lock_until_someone_returns() {
+        let mut c = Config::default();
+        c.presence.leave_only = true;
+        let mut m = PresenceMonitor::new(c);
+        m.on_session_locked();
+        m.on_session_unlocked(0); // e.g. TeamViewer: nobody at the desk
+        assert_eq!(
+            run(&mut m, 200, 300_000, |t| obs(t, vec![], 0.0, None)),
+            None
+        );
+        // Owner sits down, then leaves: normal lock.
+        m.step(&obs(300_200, vec![face(Some(0.9), 0.0)], 0.6, None));
+        assert_eq!(
+            run(&mut m, 300_400, 310_000, |t| obs(t, vec![], 0.0, None)).map(|h| h.1),
+            Some(Reason::Absent)
+        );
+    }
+
+    #[test]
+    fn leave_only_looking_away_never_locks_but_leaving_does() {
+        let mut c = Config::default();
+        c.presence.leave_only = true;
+        let mut m = PresenceMonitor::new(c);
+        m.step(&obs(0, vec![face(Some(0.9), 0.0)], 0.6, None));
+        let away = |d: f32| {
+            move |t| Observation {
+                seat_change: Some(d),
+                ..obs(t, vec![], 0.6, None)
+            }
+        };
+        // Measured while seated with the head turned/low/high: 0.05-0.46.
+        assert_eq!(run(&mut m, 200, 300_000, away(0.46)), None);
+        // Short spikes above the threshold restart the timer: no lock.
+        for k in 0..20u64 {
+            let b = 300_000 + k * 3_000;
+            assert_eq!(run(&mut m, b, b + 2_000, away(0.9)), None);
+            assert_eq!(run(&mut m, b + 2_200, b + 2_800, away(0.3)), None);
+        }
+        // Measured after leaving: 0.86-0.91, sustained: locks after no_face_ms.
+        let hit = run(&mut m, 400_000, 420_000, away(0.88));
+        assert_eq!(hit.map(|h| h.1), Some(Reason::Absent));
+        assert!(hit.unwrap().0 <= 403_400);
+    }
+
+    #[test]
+    fn leave_only_locks_only_when_owner_not_in_view() {
+        let mut c = Config::default();
+        c.presence.leave_only = true;
+        c.presence.no_face_ms = 600_000; // isolate the other reasons
+        c.presence.uncertain_max_ms = 60_000;
+        c.post_unlock.enabled = true;
+        let lock = |m: &mut PresenceMonitor, from, to, f: &dyn Fn(u64) -> Observation| {
+            run(m, from, to, f).map(|h| h.1)
+        };
+        let me = |t| obs(t, vec![face(Some(0.9), 0.0)], 0.6, None);
+        let mut m = PresenceMonitor::new(c.clone());
+        m.on_session_unlocked(0);
+        assert!(!m.thumbs_gate_pending());
+        m.step(&me(0));
+        // Face covered (eating) for 50 s: no lock.
+        assert_eq!(
+            lock(&mut m, 200, 50_000, &|t| obs(t, vec![], 0.6, None)),
+            None
+        );
+        m.step(&me(50_200));
+        // Camera loss and turning around: no lock.
+        let lost = |t| Observation {
+            camera_ok: false,
+            ..obs(t, vec![], 0.0, None)
+        };
+        assert_eq!(lock(&mut m, 50_400, 70_000, &lost), None);
+        m.step(&me(70_200));
+        assert_eq!(
+            lock(&mut m, 70_400, 75_000, &|t| obs(t, vec![], 0.6, Some(0.0))),
+            None
+        );
+        // Face not seen for minutes but body still there: no lock.
+        assert_eq!(
+            lock(&mut m, 75_200, 200_000, &|t| Observation {
+                seat_change: Some(0.1),
+                ..obs(t, vec![], 0.6, None)
+            }),
+            None
+        );
+        // Any visible face, even an unmatched one: no lock (only leaving locks).
+        let mut m = PresenceMonitor::new(c.clone());
+        assert_eq!(
+            lock(&mut m, 0, 10_000, &|t| obs(
+                t,
+                vec![face(Some(0.0), 0.0)],
+                0.6,
+                None
+            )),
+            None
+        );
+        // Empty seat: locks.
+        let mut m = PresenceMonitor::new(c);
+        assert_eq!(
+            lock(&mut m, 0, 10_000, &|t| obs(t, vec![], 0.0, None)),
+            Some(Reason::Absent)
         );
     }
 

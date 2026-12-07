@@ -34,6 +34,9 @@ pub struct Pipeline {
     last_yaw: Option<f32>,
     last_embed_ms: Option<u64>,
     auth_verified: Option<(u64, [f32; 4])>,
+    /// Seat grid of the current frame, and of the last frame with the owner visible.
+    last_grid: Vec<[f32; 3]>,
+    present_grid: Option<Vec<[f32; 3]>>,
 }
 
 /// Extra per-frame details for diagnostics (no image data).
@@ -84,6 +87,8 @@ impl Pipeline {
             monitor,
             last_head: None,
             last_yaw: None,
+            last_grid: Vec::new(),
+            present_grid: None,
             last_embed_ms: None,
             auth_verified: None,
         })
@@ -357,9 +362,16 @@ impl Pipeline {
         };
         // Without calibration the empty-seat model is unknown: report present
         // (absence detection disabled) rather than risk false locks.
-        let body_presence = match &self.cal {
-            Some(c) => c.body_presence(&block_grid(&img, c.grid_cols, c.grid_rows)),
-            None => 1.0,
+        let (body_presence, seat_change) = match &self.cal {
+            Some(c) => {
+                self.last_grid = block_grid(&img, c.grid_cols, c.grid_rows);
+                let change = self
+                    .present_grid
+                    .as_ref()
+                    .map(|r| c.seat_diff(&self.last_grid, r));
+                (c.body_presence(&self.last_grid), change)
+            }
+            None => (1.0, None),
         };
         (
             Observation {
@@ -368,6 +380,7 @@ impl Pipeline {
                 faces: obs_faces,
                 body_presence,
                 rear_evidence,
+                seat_change,
             },
             details,
         )
@@ -375,6 +388,9 @@ impl Pipeline {
 
     pub fn step(&mut self, o: &Observation) -> Assessment {
         let a = self.monitor.step(o);
+        if a.owner_visible && !self.last_grid.is_empty() {
+            self.present_grid = Some(self.last_grid.clone());
+        }
         if o.faces.is_empty() && !a.body_present {
             self.last_head = None;
             self.last_yaw = None;

@@ -1,6 +1,6 @@
 # Status and development tracker
 
-Last updated: 2026-12-02. Version 0.1.0 (pre-release).
+Last updated: 2026-12-07. Version 0.1.0 (pre-release).
 
 ## Hardware and environment (measured)
 
@@ -115,6 +115,33 @@ A third review round has not been run on the round-2 fixes.
 | Visual app `woc-gui` (setup/TOTP, live trackers, calibration/enrollment wizards, settings, authorization test) | Implemented; 18 tests; **not yet used against the real camera** |
 | Security review round 3 (auth + app) | 3 high (photo, accomplice hand, frozen face), 3 medium, 5 low: all high/medium fixed; low: L3 classifier, L5 zeroize fixed; L1/L2 documented |
 | Camera microphone | Disabled at the device level (`scripts/block-camera-mic.ps1`, `-Undo` restores) |
+
+## Supported configuration (2026-12-07)
+
+This is the only configuration tested on real hardware. Everything else in the
+codebase is present but **not validated**; do not rely on it.
+
+- Camera: Logitech BRIO (`USB\VID_046D&PID_085E`), IR sensor used by Windows Hello.
+- **Unlock: Windows Hello Face only** (native Windows). WindyOpenCam never unlocks.
+- **Lock: `presence.leave_only = true`** — lock only when nobody is in view:
+  no face visible and the seat region differs from the last owner-visible frame
+  by at least `gone_change` (0.70) continuously for `no_face_ms` (3 s), or the
+  calibrated empty-seat model says empty. Measured seat change: 0.05–0.46 while
+  seated with the head turned/low/high, 0.86–0.91 after leaving.
+- Not locking for: head turned/low/high, unmatched faces, other people in view,
+  turning around, camera loss, missing thumbs-up (all ignored in leave-only mode).
+- Remote unlock (TeamViewer etc.) with nobody in front of the camera: no
+  absence lock until a face is seen at the desk again.
+- Agent never skips `unverified_unlock`/`intruder` locks for active input
+  (not reached in leave-only mode).
+- Service watchdog: a stalled camera read for 15 s exits the service so the
+  service manager restarts it.
+- Camera microphone disabled (`scripts/block-camera-mic.ps1`, BRIO default);
+  only the user's chosen microphones remain enabled.
+
+Not validated on hardware: thumbs-up authorization and the post-unlock
+thumbs-up gate, rear-facing lock, intruder lock, uncertainty lock, camera-loss
+lock. They are off in the supported configuration.
 
 ## Blockers / needs you
 

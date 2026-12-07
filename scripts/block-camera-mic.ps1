@@ -7,14 +7,14 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\block-camera-mic.ps1          # block
 #   powershell -ExecutionPolicy Bypass -File scripts\block-camera-mic.ps1 -Undo    # restore
 #
-# Matches every present audio interface of the camera (VID/PID + MI_02), so
+# Matches every present audio interface of the camera (VID/PID, class MEDIA), so
 # re-run it after plugging the camera into a different USB port: this camera
 # has no serial number, and a new port creates a new (enabled) device entry.
 
 [CmdletBinding()]
 param(
     [switch]$Undo,
-    [string]$VidPid = "VID_1BCF&PID_2281"
+    [string]$VidPid = "VID_046D&PID_085E"  # Logitech BRIO (old camera: VID_1BCF&PID_2281)
 )
 
 $ErrorActionPreference = "Stop"

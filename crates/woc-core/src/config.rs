@@ -92,6 +92,15 @@ pub struct PresenceConfig {
     /// face keeps counting as the owner after the last real match. After
     /// that it is unverified and the uncertainty timeout applies.
     pub track_max_unverified_ms: u64,
+    /// Lock only when nobody is in view (empty seat, or no face and the seat
+    /// no longer looks like the owner). Every other lock reason is ignored.
+    pub leave_only: bool,
+    /// Leave-only mode: no face visible at all for this long counts as gone
+    /// (does not rely on the empty-seat background model).
+    pub no_face_ms: u64,
+    /// Leave-only mode: fraction of the seat region that must differ from the
+    /// last owner-visible frame to count as gone (looking away changes little).
+    pub gone_change: f32,
 }
 
 impl Default for PresenceConfig {
@@ -110,6 +119,9 @@ impl Default for PresenceConfig {
             owner_track_iou: 0.3,
             owner_track_ms: 5_000,
             track_max_unverified_ms: 600_000,
+            leave_only: false,
+            no_face_ms: 3_000,
+            gone_change: 0.7, // measured: seated 0.3-0.46, left 0.86-0.91
         }
     }
 }
@@ -148,6 +160,9 @@ pub struct PostUnlockConfig {
     /// Consecutive re-locks after which verification is suspended until the
     /// owner is recognised once (prevents a lockout loop).
     pub max_relocks: u32,
+    /// Also require a fresh thumbs-up from the owner within the window (the
+    /// face match alone no longer confirms the unlock).
+    pub require_thumbs_up: bool,
 }
 
 impl Default for PostUnlockConfig {
@@ -156,6 +171,7 @@ impl Default for PostUnlockConfig {
             enabled: false,
             window_ms: 10_000,
             max_relocks: 2,
+            require_thumbs_up: false,
         }
     }
 }
@@ -255,6 +271,16 @@ impl Config {
         check(
             (5_000..=3_600_000).contains(&p.uncertain_max_ms),
             "uncertain_max_ms must be 5s..=1h",
+            &mut e,
+        );
+        check(
+            unit(p.gone_change) && p.gone_change >= 0.05,
+            "gone_change must be 0.05..=1",
+            &mut e,
+        );
+        check(
+            (2_000..=600_000).contains(&p.no_face_ms),
+            "no_face_ms must be 2s..=10min",
             &mut e,
         );
         check(

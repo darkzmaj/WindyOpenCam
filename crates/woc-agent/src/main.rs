@@ -127,8 +127,11 @@ mod agent {
                     loop {
                         match conn.recv_line(MAX_LINE) {
                             Ok(l) if l.starts_with("lock ") => {
-                                if let Some(idle) =
-                                    ms_since_last_input().filter(|&i| i < ACTIVE_INPUT_MS)
+                                // Someone at the keyboard is exactly the threat for these reasons:
+                                // never skip them for active input.
+                                let always = matches!(&l[5..], "unverified_unlock" | "intruder");
+                                if let Some(idle) = ms_since_last_input()
+                                    .filter(|&i| !always && i < ACTIVE_INPUT_MS)
                                 {
                                     log.log(&format!("lock ({}) skipped: active input {idle} ms ago (in use, e.g. remote control)", &l[5..]));
                                     continue;

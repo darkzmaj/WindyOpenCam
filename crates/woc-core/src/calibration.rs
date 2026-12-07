@@ -121,13 +121,21 @@ impl Calibration {
     /// the seat region. Returns 0 on malformed input (fails toward "absent",
     /// which is the safe direction for a lock decision).
     pub fn body_presence(&self, current: &[[f32; 3]]) -> f32 {
+        self.seat_diff(current, &self.background)
+    }
+
+    /// Fraction (0..1) of seat-region blocks that differ from `reference`
+    /// (same grid), brightness-compensated like `body_presence`.
+    pub fn seat_diff(&self, current: &[[f32; 3]], reference: &[[f32; 3]]) -> f32 {
         if current.len() != self.background.len()
+            || reference.len() != current.len()
+            || reference.iter().flatten().any(|v| !v.is_finite())
             || current.iter().flatten().any(|v| !v.is_finite())
         {
             return 0.0;
         }
         let (mut off, mut n_out) = (0.0f32, 0usize);
-        for (i, (c, b)) in current.iter().zip(&self.background).enumerate() {
+        for (i, (c, b)) in current.iter().zip(reference).enumerate() {
             if !self.in_roi(i) {
                 off += c[0] - b[0];
                 n_out += 1;
@@ -135,7 +143,7 @@ impl Calibration {
         }
         let off = if n_out > 0 { off / n_out as f32 } else { 0.0 };
         let (mut changed, mut n_in) = (0usize, 0usize);
-        for (i, (c, b)) in current.iter().zip(&self.background).enumerate() {
+        for (i, (c, b)) in current.iter().zip(reference).enumerate() {
             if self.in_roi(i) {
                 n_in += 1;
                 let d =

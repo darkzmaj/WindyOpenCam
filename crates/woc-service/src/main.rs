@@ -276,6 +276,9 @@ mod svc {
         let mut quick_relocks = 0u32;
         let mut lock_sent_ms: Option<u64> = None;
         let mut suspended_until: Option<u64> = None;
+        // Diagnostics: seat change vs the last owner-visible frame, faces seen.
+        let (mut last_seat, mut last_faces): (Option<f32>, usize) = (None, 0);
+        let mut last_seat_log = Instant::now();
         if paused {
             pipeline.monitor.on_session_locked();
         }
@@ -291,6 +294,14 @@ mod svc {
                 "WARN authorization enabled but face not enrolled or hand models missing; disabled",
             );
         }
+        if cfg.post_unlock.require_thumbs_up && !auth_enabled {
+            log.log("WARN post-unlock thumbs-up needs authorization enabled + enrolled face + hand models; using face-only check");
+            pipeline.monitor.disable_thumbs_gate();
+        }
+        // With the post-unlock gate the camera is released while locked, so
+        // Windows Hello can use it; the thumbs-up is checked after unlock.
+        let locked_auth =
+            auth_enabled && !(cfg.post_unlock.enabled && cfg.post_unlock.require_thumbs_up);
         let mut auth = AuthMachine::new(pipeline.auth_config());
         let mut last_phase = None;
         let new_nonce = || {
@@ -300,7 +311,7 @@ mod svc {
                 .ok()
                 .map(|_| u64::from_le_bytes(b))
         };
-        if paused && auth_enabled {
+        if paused && locked_auth {
             if let Some(n) = new_nonce() {
                 auth.start_session(now_ms(), n);
             }
@@ -310,13 +321,32 @@ mod svc {
             || owner_session(&cfg, woc_win::session::active_console_session_id());
         let mut console_owner = (Instant::now(), console_owner_now());
 
+        // Watchdog: a camera read can block forever (device re-enumerated,
+        // stream taken by another client). If the loop stops for 15 s, exit
+        // so the service manager restarts the service (failure actions).
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        let wd_start = Instant::now();
+        let beat = Arc::new(AtomicU64::new(0));
+        {
+            let (beat, log) = (beat.clone(), log.clone());
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(2));
+                let now = wd_start.elapsed().as_millis() as u64;
+                if now.saturating_sub(beat.load(Relaxed)) > 15_000 {
+                    log.log("WARN main loop stalled for 15 s (camera hang): exiting for restart");
+                    std::process::exit(3);
+                }
+            });
+        }
+
         loop {
+            beat.store(wd_start.elapsed().as_millis() as u64, Relaxed);
             // Authorization only while the OWNER's session is on the console
             // (stops when another user switches in).
             if console_owner.0.elapsed() >= Duration::from_secs(2) {
                 console_owner = (Instant::now(), console_owner_now());
             }
-            let auth_active = paused && auth_enabled && console_owner.1;
+            let auth_active = paused && locked_auth && console_owner.1;
             if paused && !auth_active && auth.phase() != woc_core::auth::Phase::Inactive {
                 auth.end_session();
             }
@@ -348,7 +378,7 @@ mod svc {
                     lock_sent_ms = None;
                     paused = true;
                     pipeline.monitor.on_session_locked();
-                    if let (true, Some(n)) = (auth_enabled, new_nonce()) {
+                    if let (true, Some(n)) = (locked_auth, new_nonce()) {
                         auth.start_session(now_ms(), n); // fresh session, fresh gesture
                         log.log("session locked: presence paused; authorization session started");
                     } else {
@@ -368,6 +398,12 @@ mod svc {
                     auth.end_session(); // no result survives an unlock
                     last_unlock_ms = Some(now_ms());
                     pipeline.monitor.on_session_unlocked(now_ms());
+                    if pipeline.monitor.thumbs_gate_pending() {
+                        if let Some(n) = new_nonce() {
+                            auth.start_session(now_ms(), n); // gesture must be fresh, after the unlock
+                            log.log("post-unlock: waiting for owner face + thumbs-up");
+                        }
+                    }
                     if let Some(c) = &clients {
                         broadcast(c, "unlocked", monitored);
                     }
@@ -436,7 +472,26 @@ mod svc {
                             buf.fill(0);
                             continue;
                         }
+                        // Post-unlock gate: owner face + fresh thumbs-up confirms the unlock.
+                        if pipeline.monitor.thumbs_gate_pending()
+                            && auth.phase() != woc_core::auth::Phase::Inactive
+                        {
+                            let device_ok = cfg.camera.device.is_some();
+                            if let Ok((fr, _)) =
+                                pipeline.auth_frame(&buf, w, h, now_ms(), device_ok)
+                            {
+                                if auth.step(&fr).authorized {
+                                    pipeline.monitor.confirm_unlock();
+                                    auth.end_session();
+                                    log.log("post-unlock: CONFIRMED (owner face + thumbs-up)");
+                                }
+                            }
+                        } else if !paused && auth.phase() != woc_core::auth::Phase::Inactive {
+                            auth.end_session(); // window over: no result survives
+                        }
                         let (obs, _) = pipeline.observe(&buf, w, h, now_ms());
+                        last_seat = obs.seat_change;
+                        last_faces = obs.faces.len();
                         pipeline.step(&obs)
                     }
                     Err(e) => {
@@ -453,12 +508,16 @@ mod svc {
             };
             buf.fill(0); // do not keep the last frame around longer than needed
 
-            if last_state != Some(assessment.state) {
+            let seat = last_seat.map_or("-".into(), |d| format!("{d:.2}"));
+            if last_state != Some(assessment.state)
+                || (!assessment.owner_visible && last_seat_log.elapsed() >= Duration::from_secs(1))
+            {
                 log.log(&format!(
-                    "state {:?} body={} owner={}",
+                    "state {:?} body={} owner={} faces={last_faces} seat_change={seat}",
                     assessment.state, assessment.body_present, assessment.owner_visible
                 ));
                 last_state = Some(assessment.state);
+                last_seat_log = Instant::now();
             }
             // A lock command not followed by a session lock (skipped by the agent
             // because of active input) is retried while the condition persists.
@@ -485,7 +544,7 @@ mod svc {
                             broadcast(c, &format!("lock {}", tag.trim_matches('"')), monitored)
                         })
                         .unwrap_or(0);
-                    log.log(&format!("LOCK reason={tag} agents={n}"));
+                    log.log(&format!("LOCK reason={tag} agents={n} seat_change={seat}"));
                     // If no session lock follows (agent skipped it: someone is
                     // actively using the PC, e.g. remote control), retry later.
                     lock_sent_ms = Some(t);

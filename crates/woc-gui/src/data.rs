@@ -95,6 +95,18 @@ pub fn set_mode(mode: Mode) -> Result<()> {
     store::save_config(&c, &mac_key(&s)?)
 }
 
+/// Pins the first connected camera (after the pinned one was replaced), like
+/// `woc-admin repin-camera`. Returns its name.
+pub fn repin_camera() -> Result<String> {
+    let s = secrets()?;
+    let mut c = load_cfg(&s)?;
+    let cams = woc_win::capture::list_cameras()?;
+    let cam = cams.first().context("no camera connected")?;
+    c.camera.device = Some(cam.symbolic_link.clone());
+    store::save_config(&c, &mac_key(&s)?)?;
+    Ok(cam.name.clone())
+}
+
 /// Saves the calibration (and the derived rear threshold) like `woc-admin calibrate`.
 pub fn save_calibration(cal: &Calibration, rear: Option<(RearFeature, f32)>) -> Result<()> {
     let mut s = secrets()?;

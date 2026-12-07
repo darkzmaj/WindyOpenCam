@@ -118,6 +118,7 @@ pub enum Job {
     EnrollSave,
     Forget,
     Camera,
+    Repin,
 }
 
 pub struct JobMsg {
