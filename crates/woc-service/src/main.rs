@@ -246,7 +246,10 @@ mod svc {
                 return Err(e);
             }
         };
-        let enforce = cfg.mode == Mode::Enforce && pipeline.is_calibrated() && !console;
+        // Leave-only mode needs no calibration (seat region follows the face).
+        let enforce = cfg.mode == Mode::Enforce
+            && (pipeline.is_calibrated() || cfg.presence.leave_only)
+            && !console;
         if cfg.mode == Mode::Enforce && !enforce {
             log.log("WARN enforce requested but not calibrated (or console run): running in diagnostic mode");
         }

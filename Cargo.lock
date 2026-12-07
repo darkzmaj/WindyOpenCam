@@ -1941,12 +1941,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
-name = "qrcode"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
-
-[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3165,7 +3159,7 @@ dependencies = [
 
 [[package]]
 name = "woc-admin"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -3180,7 +3174,7 @@ dependencies = [
 
 [[package]]
 name = "woc-agent"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "windows",
@@ -3191,7 +3185,7 @@ dependencies = [
 
 [[package]]
 name = "woc-core"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "getrandom 0.2.17",
  "hmac",
@@ -3206,25 +3200,20 @@ dependencies = [
 
 [[package]]
 name = "woc-gui"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "eframe",
- "getrandom 0.2.17",
- "qrcode",
- "serde_json",
  "windows",
  "windows-service",
  "woc-core",
  "woc-service",
- "woc-vision",
  "woc-win",
- "zeroize",
 ]
 
 [[package]]
 name = "woc-service"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "getrandom 0.2.17",
@@ -3239,7 +3228,7 @@ dependencies = [
 
 [[package]]
 name = "woc-vision"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "tract-onnx",
@@ -3247,7 +3236,7 @@ dependencies = [
 
 [[package]]
 name = "woc-win"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "sha1",

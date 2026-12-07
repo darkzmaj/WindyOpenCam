@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 WindyOpenCam contributors
-//! WindyOpenCam native admin app: status, live view, calibration, enrollment
-//! and settings behind the same elevation + TOTP boundary as `woc-admin`.
+//! WindyOpenCam app: camera / Windows Hello status and the auto-lock settings.
+//! Runs elevated (settings are administrator-only); no extra login.
 
 #![windows_subsystem = "windows"]
 
@@ -13,17 +13,9 @@ fn main() {
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
-mod auth;
-#[cfg(windows)]
 mod data;
 #[cfg(windows)]
-mod logic;
-#[cfg(windows)]
 mod svc;
-#[cfg(windows)]
-mod views;
-#[cfg(windows)]
-mod worker;
 
 #[cfg(windows)]
 mod elevate {
@@ -66,40 +58,31 @@ mod elevate {
     }
 }
 
-/// Dev bypass (skip elevation and TOTP) exists in debug builds only.
-#[cfg(all(windows, debug_assertions))]
-fn dev_mode() -> bool {
-    std::env::var("WOC_GUI_DEV").is_ok_and(|v| v == "1")
-}
-#[cfg(all(windows, not(debug_assertions)))]
-fn dev_mode() -> bool {
-    false
-}
-
 #[cfg(windows)]
 fn main() -> eframe::Result {
-    let dev = dev_mode();
-    let mut fatal = None;
-    if !dev && !woc_win::session::is_elevated().unwrap_or(false) {
-        if std::env::args().any(|a| a == "--elevated") {
-            fatal = Some("Administrator rights are required, but the elevated relaunch is still not elevated. Not relaunching again.".into());
-        } else {
-            match elevate::relaunch() {
-                Ok(()) => return Ok(()),
-                Err(e) => fatal = Some(format!("Administrator rights are required: {e:#}")),
-            }
+    if !woc_win::session::is_elevated().unwrap_or(false) {
+        // One-shot marker so a refused elevation cannot loop.
+        if !std::env::args().any(|a| a == "--elevated") && elevate::relaunch().is_ok() {
+            return Ok(());
         }
+        return Ok(());
     }
+    let icon = eframe::egui::IconData {
+        rgba: include_bytes!("../../../assets/icon64.rgba").to_vec(),
+        width: 64,
+        height: 64,
+    };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("WindyOpenCam")
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([820.0, 560.0]),
+            .with_icon(icon)
+            .with_inner_size([560.0, 430.0])
+            .with_min_inner_size([480.0, 380.0]),
         ..Default::default()
     };
     eframe::run_native(
         "WindyOpenCam",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, dev, fatal)))),
+        Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
     )
 }

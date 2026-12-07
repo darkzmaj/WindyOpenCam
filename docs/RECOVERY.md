@@ -7,11 +7,12 @@ PIN/password/Windows Hello unlock keeps working.
 
 1. The service has a lock-storm guard: after 3 locks each within 15 s of an
    unlock it suspends enforcement for one hour (logged as `lock storm detected`).
-2. Unlock, open an elevated terminal and switch to report-only mode:
+2. Unlock, open **WindyOpenCam** from the Start Menu, untick auto-lock and
+   press Save. Or pause it completely (elevated, from the install folder):
    ```powershell
-   & "$env:ProgramFiles\WindyOpenCam\woc-admin.exe" mode diagnostic
+   powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\WindyOpenCam\scripts\pause.ps1"
    ```
-3. If you cannot enter a TOTP code, stop the service instead (needs only admin):
+3. Or stop the service directly (needs only admin):
    ```powershell
    Stop-Service WindyOpenCam; Set-Service WindyOpenCam -StartupType Disabled
    ```
@@ -19,6 +20,9 @@ PIN/password/Windows Hello unlock keeps working.
    Mode) and run `scripts\uninstall.ps1`, or `sc.exe delete WindyOpenCam`.
 
 ## Lost the authenticator (TOTP)
+
+Only relevant to the advanced `woc-admin` setup; the app doesn't use TOTP.
+
 
 Use one of your recovery codes at the TOTP prompt, then run
 `woc-admin recovery-codes` and re-run setup if needed. If all codes are lost,

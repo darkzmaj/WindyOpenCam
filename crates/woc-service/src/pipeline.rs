@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use std::path::Path;
 use woc_core::auth::{AuthConfig, AuthFace, AuthFrame, HandObs};
-use woc_core::calibration::Calibration;
+use woc_core::calibration::{seat_roi_from_faces, Calibration};
 use woc_core::config::Config;
 use woc_core::identity::best_similarity;
 use woc_core::presence::{Assessment, FaceObs, Observation, PresenceMonitor};
@@ -37,6 +37,9 @@ pub struct Pipeline {
     /// Seat grid of the current frame, and of the last frame with the owner visible.
     last_grid: Vec<[f32; 3]>,
     present_grid: Option<Vec<[f32; 3]>>,
+    /// Leave-only mode: seat region derived from the last face seen (no
+    /// calibration needed); only its grid size, ROI and block delta are used.
+    face_seat: Option<Calibration>,
 }
 
 /// Extra per-frame details for diagnostics (no image data).
@@ -89,6 +92,7 @@ impl Pipeline {
             last_yaw: None,
             last_grid: Vec::new(),
             present_grid: None,
+            face_seat: None,
             last_embed_ms: None,
             auth_verified: None,
         })
@@ -362,16 +366,45 @@ impl Pipeline {
         };
         // Without calibration the empty-seat model is unknown: report present
         // (absence detection disabled) rather than risk false locks.
-        let (body_presence, seat_change) = match &self.cal {
-            Some(c) => {
-                self.last_grid = block_grid(&img, c.grid_cols, c.grid_rows);
-                let change = self
-                    .present_grid
-                    .as_ref()
-                    .map(|r| c.seat_diff(&self.last_grid, r));
-                (c.body_presence(&self.last_grid), change)
+        let (body_presence, seat_change) = if cfg.presence.leave_only {
+            // Leave-only mode needs no calibration or enrollment: any face is
+            // someone being there, and the seat region follows the largest face.
+            let (cols, rows, delta) = self
+                .cal
+                .as_ref()
+                .map_or((8, 6, 12.0), |c| (c.grid_cols, c.grid_rows, c.block_delta));
+            self.last_grid = block_grid(&img, cols, rows);
+            let largest = obs_faces
+                .iter()
+                .max_by(|a, b| (a.bbox[2] * a.bbox[3]).total_cmp(&(b.bbox[2] * b.bbox[3])));
+            if let Some(roi) = largest.and_then(|f| seat_roi_from_faces(&[f.bbox])) {
+                self.face_seat = Some(Calibration {
+                    grid_cols: cols,
+                    grid_rows: rows,
+                    background: vec![[0.0; 3]; (cols * rows) as usize],
+                    seat_roi: roi,
+                    block_delta: delta,
+                    rear_threshold: None,
+                    rear_feature: None,
+                });
             }
-            None => (1.0, None),
+            let change = match (&self.face_seat, &self.present_grid) {
+                (Some(s), Some(r)) => Some(s.seat_diff(&self.last_grid, r)),
+                _ => None,
+            };
+            (1.0, change)
+        } else {
+            match &self.cal {
+                Some(c) => {
+                    self.last_grid = block_grid(&img, c.grid_cols, c.grid_rows);
+                    let change = self
+                        .present_grid
+                        .as_ref()
+                        .map(|r| c.seat_diff(&self.last_grid, r));
+                    (c.body_presence(&self.last_grid), change)
+                }
+                None => (1.0, None),
+            }
         };
         (
             Observation {
@@ -388,7 +421,11 @@ impl Pipeline {
 
     pub fn step(&mut self, o: &Observation) -> Assessment {
         let a = self.monitor.step(o);
-        if a.owner_visible && !self.last_grid.is_empty() {
+        // Reference for "the seat still looks occupied": the owner, or in
+        // leave-only mode anyone whose face is visible.
+        let someone =
+            a.owner_visible || (self.monitor.config().presence.leave_only && !o.faces.is_empty());
+        if someone && !self.last_grid.is_empty() {
             self.present_grid = Some(self.last_grid.clone());
         }
         if o.faces.is_empty() && !a.body_present {

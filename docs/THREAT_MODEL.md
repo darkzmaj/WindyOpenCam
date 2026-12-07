@@ -13,6 +13,25 @@ Status: initial model, v0.1. Re-review after any architectural change.
 - Optional post-unlock face verification (off by default) is **policy**, not
   authentication: a photo of the owner can satisfy it.
 
+## Simple mode (0.1.0-alpha.1)
+
+The shipped app runs in leave-only mode (see ARCHITECTURE). What that changes:
+
+- **It does not recognise anyone.** Any face counts as "someone is there", so
+  another person sitting at your unlocked PC keeps it unlocked. Protection
+  against that is Windows Hello / PIN when the PC *is* locked, plus the user's
+  own habit of locking. This is a deliberate trade for zero false locks.
+- **No 2FA on settings.** Changing settings needs administrator rights (UAC),
+  nothing more. An administrator could always stop the service anyway.
+- **No biometric data is stored.** No face templates are created in this mode.
+  Frames stay in memory only.
+- **Defeating it is easy for someone at the keyboard** (stand in view, cover
+  the camera while still seated, kill the per-user agent). It protects
+  against walking away and forgetting to lock, not against a determined
+  local user.
+- Delayed or missed locks are possible on setups unlike the tested one
+  (moving backgrounds, pets, dark rooms). See README "Known limitations".
+
 ## Assets
 
 1. The unlocked interactive session (primary).

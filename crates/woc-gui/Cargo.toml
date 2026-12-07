@@ -1,6 +1,6 @@
 [package]
 name = "woc-gui"
-description = "WindyOpenCam native admin app (elevated + TOTP): status, live view, calibration, enrollment, settings."
+description = "WindyOpenCam app: camera and Windows Hello status, auto-lock settings."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,13 +9,8 @@ repository.workspace = true
 
 [dependencies]
 woc-core.workspace = true
-woc-vision.workspace = true
 anyhow.workspace = true
-getrandom.workspace = true
-serde_json.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
-zeroize = "1"
-qrcode = { version = "0.15", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 woc-win.workspace = true

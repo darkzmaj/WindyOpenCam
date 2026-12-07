@@ -5,6 +5,37 @@ fully around, leave, are replaced by someone else, or the camera disappears.
 It does **not unlock** Windows; native Windows sign-in (PIN, password, Windows
 Hello) stays the only way in. Why: [feasibility/windows-authentication.md](feasibility/windows-authentication.md).
 
+## Simple mode (0.1.0-alpha.1, the shipped configuration)
+
+The app (`woc-gui.exe`, Start Menu "WindyOpenCam", elevated) writes exactly
+this configuration: `mode = enforce` (or `diagnostic` when auto-lock is off),
+`presence.leave_only = true`, `presence.no_face_ms = <delay>`, and
+`post_unlock`/`authorization` off. No TOTP, enrollment or calibration is used.
+The config is still MAC-signed with a key in the DPAPI-protected service
+secrets, which the app creates on first save.
+
+Lock decision in this mode (`Presence::step`, leave-only branch):
+
+- Any detected face, recognised or not, at any angle, means "someone is there".
+- The seat region is taken from the largest face seen (`seat_roi_from_faces`),
+  and a block grid of that region is remembered while someone is visible.
+- Lock (`Reason::Absent`) only when **no face** has been seen for
+  `no_face_ms` **and** the seat region differs from the remembered grid by at
+  least `gone_change` (default 0.7) for that whole time. If the change drops
+  below the threshold even briefly, the timer restarts. Without a remembered
+  grid it never locks.
+- Every other lock reason (rear-facing, intruder, uncertainty, unverified
+  unlock) is suppressed.
+- After a session unlock, nothing locks until a face has been seen
+  (`remote_hold`), so remote unlocks with an empty desk stay unlocked.
+- A watchdog exits the service (code 3) if the main loop stalls for 15 s
+  (Media Foundation reads can hang). SCM failure actions restart it.
+
+The thresholds were measured on one setup (seated 0.30-0.46, left 0.86-0.91)
+and with a calibrated seat region. The face-derived region used by the app
+has not been re-measured yet. The rest of this document describes the full
+design, most of which is switched off in simple mode.
+
 ## Components
 
 | Binary | Runs as | Responsibility |

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security issue
+    url: https://github.com/darkzmaj/WindyOpenCam/blob/main/SECURITY.md
+    about: Please report vulnerabilities privately as described in SECURITY.md, not as a public issue.

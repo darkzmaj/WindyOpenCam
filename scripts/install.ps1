@@ -4,7 +4,8 @@
 # Installs WindyOpenCam. Run from an elevated PowerShell:
 #   powershell -ExecutionPolicy Bypass -File scripts\install.ps1 [-Source <dir>]
 # <dir> must contain woc-service.exe, woc-agent.exe, woc-admin.exe, woc-gui.exe and models\*.onnx
-# (default: target\release next to this script's parent).
+# (default: the folder above this script if it holds the exes, as in the
+# release zip; otherwise target\release in a source checkout).
 #
 # What it changes (all reversible with scripts\uninstall.ps1):
 #   - copies binaries to %ProgramFiles%\WindyOpenCam
@@ -16,7 +17,11 @@
 # security policy. The service starts in DIAGNOSTIC mode (never locks).
 
 [CmdletBinding()]
-param([string]$Source = (Join-Path $PSScriptRoot "..\target\release"))
+param([string]$Source = "")
+if (-not $Source) {
+    $Source = Join-Path $PSScriptRoot ".."
+    if (-not (Test-Path (Join-Path $Source "woc-service.exe"))) { $Source = Join-Path $PSScriptRoot "..\target\release" }
+}
 
 $ErrorActionPreference = "Stop"
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -49,6 +54,9 @@ Start-Sleep -Milliseconds 500
 New-Item -ItemType Directory -Force (Join-Path $Dest "models") | Out-Null
 Copy-Item (Join-Path $Source "woc-service.exe"), (Join-Path $Source "woc-agent.exe"), (Join-Path $Source "woc-admin.exe"), (Join-Path $Source "woc-gui.exe") $Dest -Force
 foreach ($m in $Models.Keys) { Copy-Item (Join-Path $modelSrc $m) (Join-Path $Dest "models") -Force }
+Copy-Item (Join-Path $PSScriptRoot "..\assets\icon.ico") $Dest -Force
+New-Item -ItemType Directory -Force (Join-Path $Dest "scripts") | Out-Null
+foreach ($f in "uninstall.ps1", "pause.ps1", "collect-logs.ps1") { Copy-Item (Join-Path $PSScriptRoot $f) (Join-Path $Dest "scripts") -Force }
 foreach ($f in "LICENSE", "THIRD_PARTY_NOTICES.md") {
     $p = Join-Path $PSScriptRoot "..\$f"; if (Test-Path $p) { Copy-Item $p $Dest -Force }
 }
@@ -73,10 +81,10 @@ $lnk = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\WindyOp
 $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
 $sc.TargetPath = Join-Path $Dest "woc-gui.exe"
 $sc.WorkingDirectory = $Dest
-$sc.Description = "WindyOpenCam administration"
+$sc.Description = "WindyOpenCam: auto-lock when nobody is at the PC"
+$sc.IconLocation = (Join-Path $Dest "icon.ico") + ",0"
 $sc.Save()
 
 Start-Service $Name
-Write-Host "Installed. Service is running in DIAGNOSTIC mode (no locking)."
-Write-Host "Next: open 'WindyOpenCam' from the Start Menu (setup, calibration, enrollment), or use woc-admin.exe from an elevated shell."
+Write-Host "Installed. Open 'WindyOpenCam' from the Start Menu to turn auto-lock on and set the delay."
 Write-Host "Start the agent now or sign out/in:  Start-Process '$Dest\woc-agent.exe'"

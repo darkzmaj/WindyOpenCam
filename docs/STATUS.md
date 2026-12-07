@@ -1,6 +1,25 @@
 # Status and development tracker
 
-Last updated: 2026-12-07. Version 0.1.0 (pre-release).
+Last updated: 2026-12-07. Version 0.1.0-alpha.1 (early alpha).
+
+## 0.1.0-alpha.1 at a glance
+
+- Shipped configuration: the one-screen app, leave-only locking, any face
+  counts as presence, seat region derived from the face, no calibration,
+  enrollment or 2FA. See ARCHITECTURE "Simple mode".
+- Tested on hardware: one PC (Windows 11 Pro 26300) with a Logitech BRIO.
+  Leave-only locking with a *calibrated* seat region was confirmed by the
+  owner. The face-derived seat region the app now uses is installed and
+  reports `Present` and `seat_change=0.00` while seated, but the
+  walk-away / look-away test has **not** been repeated with it yet.
+- Installed size about 115 MB: four exes of 15-20 MB each and about 45 MB of
+  models. The hand and recognition models (~44 MB) are unused in simple mode.
+  Service working set about 81 MB. CPU in this mode has not been re-measured.
+- Not done: code signing, MSI installer, testing on other cameras or PCs,
+  long-running stability measurements, trimming unused models and code.
+
+The sections below are the historical record from earlier development (the
+old XWF-1080P camera and the full TOTP/enrollment design).
 
 ## Hardware and environment (measured)
 
