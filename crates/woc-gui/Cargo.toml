@@ -1,0 +1,19 @@
+[package]
+name = "woc-gui"
+description = "WindyOpenCam app: camera and Windows Hello status, auto-lock settings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+woc-core.workspace = true
+anyhow.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+
+[target.'cfg(windows)'.dependencies]
+woc-win.workspace = true
+woc-service = { path = "../woc-service" }
+windows-service = "0.8"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry"] }

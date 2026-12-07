@@ -1,0 +1,39 @@
+name: Bug report
+description: It locked when it shouldn't, didn't lock, or something broke.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Thanks for testing an early alpha! Please don't attach photos or videos of yourself; they aren't needed."
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What happened?
+      options:
+        - Locked while I was at the PC
+        - Did not lock after I left
+        - Locked, but too slowly
+        - App or install problem
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: What were you doing (looking away, eating, leaning back, someone walked behind you...)? What did you expect?
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Camera, Windows version and lock delay
+      placeholder: "Logitech BRIO, Windows 11 24H2, 3 s"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log excerpt (optional)
+      description: "Run scripts\collect-logs.ps1 as administrator and paste the lines around the time it happened. The log has only timestamps and numbers, no images."
+      render: text

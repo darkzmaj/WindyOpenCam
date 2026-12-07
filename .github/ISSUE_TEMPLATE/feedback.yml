@@ -1,0 +1,21 @@
+name: Feedback
+description: Is it useful? What should change?
+labels: [feedback]
+body:
+  - type: dropdown
+    id: useful
+    attributes:
+      label: Would you keep using it?
+      options: ["Yes", "Maybe, if something changes", "No"]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What would make it better (or what's missing)?
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Camera and Windows version (optional)

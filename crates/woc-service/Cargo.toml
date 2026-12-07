@@ -1,0 +1,29 @@
+[package]
+name = "woc-service"
+description = "WindyOpenCam background service (LocalService): capture, inference, presence decisions."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "woc_service"
+path = "src/lib.rs"
+
+[[bin]]
+name = "woc-service"
+path = "src/main.rs"
+
+[dependencies]
+woc-core.workspace = true
+woc-vision.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+getrandom.workspace = true
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+woc-win.workspace = true
+windows-service = "0.8"
