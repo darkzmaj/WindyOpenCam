@@ -34,6 +34,7 @@ $Models = @{
     "face_recognition_sface_2021dec.onnx" = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
     "palm_detection_mediapipe_2023feb.onnx" = "78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c"
     "handpose_estimation_mediapipe_2023feb.onnx" = "db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c"
+    "object_detection_nanodet_2022nov.onnx" = "4b82da9944b88577175ee23a459dce2e26e6e4be573def65b1055dc2d9720186"
 }
 
 foreach ($f in "woc-service.exe", "woc-agent.exe", "woc-admin.exe", "woc-gui.exe") {

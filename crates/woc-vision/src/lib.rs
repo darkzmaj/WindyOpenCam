@@ -10,6 +10,7 @@
 //! `blobFromImage(.., swapRB=true)` on its BGR frame before SFace).
 
 pub mod hand;
+pub mod person;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use std::path::Path;

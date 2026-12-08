@@ -516,8 +516,13 @@ mod svc {
                 || (!assessment.owner_visible && last_seat_log.elapsed() >= Duration::from_secs(1))
             {
                 log.log(&format!(
-                    "state {:?} body={} owner={} faces={last_faces} seat_change={seat}",
-                    assessment.state, assessment.body_present, assessment.owner_visible
+                    "state {:?} body={} owner={} faces={last_faces} seat_change={seat} person={}",
+                    assessment.state,
+                    assessment.body_present,
+                    assessment.owner_visible,
+                    pipeline
+                        .person_score
+                        .map_or("-".into(), |d| format!("{d:.2}"))
                 ));
                 last_state = Some(assessment.state);
                 last_seat_log = Instant::now();

@@ -17,13 +17,14 @@ secrets, which the app creates on first save.
 Lock decision in this mode (`Presence::step`, leave-only branch):
 
 - Any detected face, recognised or not, at any angle, means "someone is there".
-- The seat region is taken from the largest face seen (`seat_roi_from_faces`),
-  and a block grid of that region is remembered while someone is visible.
-- Lock (`Reason::Absent`) only when **no face** has been seen for
-  `no_face_ms` **and** the seat region differs from the remembered grid by at
-  least `gone_change` (default 0.7) for that whole time. If the change drops
-  below the threshold even briefly, the timer restarts. Without a remembered
-  grid it never locks.
+- On frames without a face, a person detector (NanoDet-Plus, COCO "person",
+  `woc-vision::person`, threshold 0.2) checks whether anybody is in view. It
+  also finds people turned away, bent over or looking down.
+- Lock (`Reason::Absent`) only when neither a face nor a person has been
+  detected on any frame for `no_face_ms`. A single frame with a face or a
+  person restarts the timer. The pipeline reports this to the presence
+  monitor as `seat_change` 1.0 (nobody) or 0.0 (someone). Without the person
+  model it never locks.
 - Every other lock reason (rear-facing, intruder, uncertainty, unverified
   unlock) is suppressed.
 - After a session unlock, nothing locks until a face has been seen
@@ -31,10 +32,15 @@ Lock decision in this mode (`Presence::step`, leave-only branch):
 - A watchdog exits the service (code 3) if the main loop stalls for 15 s
   (Media Foundation reads can hang). SCM failure actions restart it.
 
-The thresholds were measured on one setup (seated 0.30-0.46, left 0.86-0.91)
-and with a calibrated seat region. The face-derived region used by the app
-has not been re-measured yet. The rest of this document describes the full
-design, most of which is switched off in simple mode.
+Why a person detector: the earlier image-change signal on a face-derived
+region read 0.45-0.65 while the owner sat with the head turned or bent over,
+overlapping the 0.6-0.7 seen after leaving, which caused both missed locks and
+false locks. In a 75 s live test the person detector saw the seated owner on
+every logged second without a face (scores 0.2-0.76). An empty room produced
+occasional scores up to 0.24, which only delay a lock. The detector runs only
+on frames without a face (about 32 ms per frame on the test PC). The rest of
+this document describes the full design, most of which is switched off in
+simple mode.
 
 ## Components
 

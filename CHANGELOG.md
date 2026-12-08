@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Locking now uses a person detector (NanoDet-Plus, COCO person class, ~4 MB
+  model) when no face is visible. It locks only when nobody at all is in view.
+  Bending over, turning around or looking down no longer counts as leaving.
+  This replaces the image-change check, which caused both missed locks and
+  false locks.
+
 ## 0.1.0-alpha.1 (2026-12-07)
 
 First public early alpha.

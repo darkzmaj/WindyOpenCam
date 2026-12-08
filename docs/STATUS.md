@@ -2,6 +2,19 @@
 
 Last updated: 2026-12-07. Version 0.1.0-alpha.1 (early alpha).
 
+## Unreleased (2026-12-08): person detection
+
+- The released 0.1.0-alpha.1 build was unreliable on the owner's PC. Its
+  face-derived image-change signal read the same with the head turned or bent
+  over as after leaving, so it either did not lock or locked while the owner
+  was seated.
+- Replaced by a person detector (NanoDet-Plus) on frames without a face. Lock
+  needs about 3 s with no face and no person on any frame.
+- Live test (75 s, console mode, no locking): person detected on every logged
+  second the seated owner showed no face, including bending and head turns.
+  **Not yet tested:** the walk-away lock with the installed service, and
+  long-term CPU use.
+
 ## 0.1.0-alpha.1 at a glance
 
 - Shipped configuration: the one-screen app, leave-only locking, any face

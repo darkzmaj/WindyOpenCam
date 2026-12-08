@@ -5,12 +5,13 @@
 use anyhow::{Context, Result};
 use std::path::Path;
 use woc_core::auth::{AuthConfig, AuthFace, AuthFrame, HandObs};
-use woc_core::calibration::{seat_roi_from_faces, Calibration};
+use woc_core::calibration::Calibration;
 use woc_core::config::Config;
 use woc_core::identity::best_similarity;
 use woc_core::presence::{Assessment, FaceObs, Observation, PresenceMonitor};
 use woc_core::secrets::ServiceSecrets;
 use woc_vision::hand::{Hand, HandDetector};
+use woc_vision::person::PersonDetector;
 use woc_vision::{block_grid, estimate_pose, skin_ratio, Detector, Face, Recognizer, RgbImage};
 
 pub const DETECT_W: u32 = 320;
@@ -20,6 +21,9 @@ const EMBED_INTERVAL_MS: u64 = 500;
 const MAX_FACES: usize = 3;
 /// Detector threshold for weak (rear-evidence) responses; confident faces use min_face_score.
 const WEAK_SCORE: f32 = 0.05;
+/// Person detector threshold. Low on purpose: a doubtful person counts as
+/// someone being there, so the error is a late lock, never a wrong one.
+const PERSON_SCORE: f32 = 0.2;
 
 pub struct Pipeline {
     det: Detector,
@@ -37,9 +41,11 @@ pub struct Pipeline {
     /// Seat grid of the current frame, and of the last frame with the owner visible.
     last_grid: Vec<[f32; 3]>,
     present_grid: Option<Vec<[f32; 3]>>,
-    /// Leave-only mode: seat region derived from the last face seen (no
-    /// calibration needed); only its grid size, ROI and block delta are used.
-    face_seat: Option<Calibration>,
+    /// Leave-only mode: "is anybody in view" when no face is found (side,
+    /// back, bent over). Without the model, leave-only never locks.
+    person: Option<PersonDetector>,
+    /// Best person score of the last frame the person detector ran on (logs).
+    pub person_score: Option<f32>,
 }
 
 /// Extra per-frame details for diagnostics (no image data).
@@ -72,6 +78,8 @@ impl Pipeline {
             &models.join("handpose_estimation_mediapipe_2023feb.onnx"),
         )
         .ok();
+        let person =
+            PersonDetector::load(&models.join("object_detection_nanodet_2022nov.onnx")).ok();
         let templates = secrets
             .map(|s| s.owner_templates.clone())
             .unwrap_or_default();
@@ -92,7 +100,8 @@ impl Pipeline {
             last_yaw: None,
             last_grid: Vec::new(),
             present_grid: None,
-            face_seat: None,
+            person,
+            person_score: None,
             last_embed_ms: None,
             auth_verified: None,
         })
@@ -367,32 +376,25 @@ impl Pipeline {
         // Without calibration the empty-seat model is unknown: report present
         // (absence detection disabled) rather than risk false locks.
         let (body_presence, seat_change) = if cfg.presence.leave_only {
-            // Leave-only mode needs no calibration or enrollment: any face is
-            // someone being there, and the seat region follows the largest face.
-            let (cols, rows, delta) = self
-                .cal
-                .as_ref()
-                .map_or((8, 6, 12.0), |c| (c.grid_cols, c.grid_rows, c.block_delta));
-            self.last_grid = block_grid(&img, cols, rows);
-            let largest = obs_faces
-                .iter()
-                .max_by(|a, b| (a.bbox[2] * a.bbox[3]).total_cmp(&(b.bbox[2] * b.bbox[3])));
-            if let Some(roi) = largest.and_then(|f| seat_roi_from_faces(&[f.bbox])) {
-                self.face_seat = Some(Calibration {
-                    grid_cols: cols,
-                    grid_rows: rows,
-                    background: vec![[0.0; 3]; (cols * rows) as usize],
-                    seat_roi: roi,
-                    block_delta: delta,
-                    rear_threshold: None,
-                    rear_feature: None,
-                });
-            }
-            let change = match (&self.face_seat, &self.present_grid) {
-                (Some(s), Some(r)) => Some(s.seat_diff(&self.last_grid, r)),
-                _ => None,
+            // Leave-only mode: lock only when nobody at all is in view. A face
+            // means someone is there; otherwise ask the person detector, which
+            // also sees people turned away, bent over or looking down. The
+            // presence monitor reads seat_change >= gone_change as "nobody".
+            self.person_score = None;
+            let nobody = if !obs_faces.is_empty() {
+                Some(0.0)
+            } else {
+                self.person.as_ref().and_then(|d| {
+                    let best = d
+                        .detect(&img, PERSON_SCORE)
+                        .ok()?
+                        .first()
+                        .map_or(0.0, |p| p.score);
+                    self.person_score = Some(best);
+                    Some(if best >= PERSON_SCORE { 0.0 } else { 1.0 })
+                })
             };
-            (1.0, change)
+            (1.0, nobody)
         } else {
             match &self.cal {
                 Some(c) => {
