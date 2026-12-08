@@ -763,6 +763,44 @@ mod tests {
     }
 
     #[test]
+    fn leave_only_person_signal_contract() {
+        // The pipeline sends body_presence 1.0 and seat_change Some(1.0) when
+        // nobody is detected, Some(0.0) when a face or person is, None when the
+        // person detector failed or is missing.
+        let mut c = Config::default();
+        c.presence.leave_only = true;
+        assert!(c.presence.gone_change > 0.0 && c.presence.gone_change <= 1.0);
+        let no_face_ms = c.presence.no_face_ms;
+        let sig = |s: Option<f32>| {
+            move |t| Observation {
+                seat_change: s,
+                ..obs(t, vec![], 1.0, None)
+            }
+        };
+        let mut m = PresenceMonitor::new(c);
+        m.step(&obs(0, vec![face(Some(0.9), 0.0)], 1.0, None));
+        // Bent over / turned: the person is seen at least once per no_face_ms.
+        for k in 0..100u64 {
+            let b = 200 + k * no_face_ms;
+            assert_eq!(run(&mut m, b, b + no_face_ms - 400, sig(Some(1.0))), None);
+            m.step(&sig(Some(0.0))(b + no_face_ms - 200));
+        }
+        // Detector failures never count as nobody and restart the timer.
+        let b = 200 + 100 * no_face_ms;
+        assert_eq!(run(&mut m, b, b + no_face_ms - 400, sig(Some(1.0))), None);
+        assert_eq!(run(&mut m, b + no_face_ms - 200, b + 60_000, sig(None)), None);
+        // Really gone: locks right after no_face_ms.
+        let b = b + 60_200;
+        let hit = run(&mut m, b, b + 20_000, sig(Some(1.0)));
+        assert_eq!(hit.map(|h| h.1), Some(Reason::Absent));
+        assert!(hit.unwrap().0 <= b + no_face_ms + 400);
+        // Remote unlock with an empty desk: no lock until a face was seen.
+        m.on_session_locked();
+        m.on_session_unlocked(b + 30_000);
+        assert_eq!(run(&mut m, b + 30_200, b + 330_000, sig(Some(1.0))), None);
+    }
+
+    #[test]
     fn leave_only_locks_only_when_owner_not_in_view() {
         let mut c = Config::default();
         c.presence.leave_only = true;

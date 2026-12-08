@@ -14,6 +14,17 @@ Last updated: 2026-12-07. Version 0.1.0-alpha.1 (early alpha).
   second the seated owner showed no face, including bending and head turns.
   **Not yet tested:** the walk-away lock with the installed service, and
   long-term CPU use.
+- Offline checks on two test photos (`detects_people_in_photo`): the best
+  person score stayed 0.63-0.77 with the image darkened to 50%, 25% and 12%
+  brightness (scaled pixels only, no real sensor noise), and 0.40-0.76 with
+  only part of the person in frame (top of the head, or shoulders only).
+  The lock threshold is 0.2.
+- Cost: about 32 ms per frame without a face, so up to about half of one CPU
+  core at 15 fps while no face is visible. The service idles (0% CPU, about
+  2 MB private memory) while the session is locked.
+- `leave_only_person_signal_contract` pins the exact signals the pipeline
+  sends: repeated person sightings and detector failures never lock, and
+  3 s with nobody does.
 
 ## 0.1.0-alpha.1 at a glance
 
@@ -25,7 +36,7 @@ Last updated: 2026-12-07. Version 0.1.0-alpha.1 (early alpha).
   owner. The face-derived seat region the app now uses is installed and
   reports `Present` and `seat_change=0.00` while seated, but the
   walk-away / look-away test has **not** been repeated with it yet.
-- Installed size about 115 MB: four exes of 15-20 MB each and about 45 MB of
+- Installed size about 125 MB: four exes of 15-20 MB each and about 49 MB of
   models. The hand and recognition models (~44 MB) are unused in simple mode.
   Service working set about 81 MB. CPU in this mode has not been re-measured.
 - Not done: code signing, MSI installer, testing on other cameras or PCs,

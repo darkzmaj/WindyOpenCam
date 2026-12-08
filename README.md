@@ -72,8 +72,10 @@ Windows sign-in always keeps working, so you can always unlock.
   you sign in). The service restarts itself if the camera stalls.
 - No installer (.msi) yet, and the exes are **not code-signed**, so Windows
   SmartScreen may warn you.
-- The download is about 115 MB installed, mostly face/hand models. Part of that
-  is unused in this simple mode and will shrink later.
+- About 125 MB installed: four exes of 15-20 MB each plus about 49 MB of
+  models. Some of the models are unused in this simple mode; this will shrink later.
+- While no face is visible, the person detector runs on every frame (about
+  32 ms each on the test PC, so up to about half of one CPU core at 15 fps).
 - English only.
 
 ## For developers
