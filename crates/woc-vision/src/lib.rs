@@ -11,6 +11,7 @@
 
 pub mod hand;
 pub mod person;
+pub mod segment;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use std::path::Path;

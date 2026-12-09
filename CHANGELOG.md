@@ -7,6 +7,12 @@
   Bending over, turning around or looking down no longer counts as leaving.
   This replaces the image-change check, which caused both missed locks and
   false locks.
+- Chair rule: it locks when you leave the chair, even if you are still in the
+  camera's view (for example standing beside the desk). The chair position is
+  learned from where your face is while you sit. Leaving is either your face
+  going up out of the picture (standing up), or nobody at the chair: no human
+  pixels in the chair strip (PP-HumanSeg segmentation, ~6 MB model) and no
+  strong person detection covering the chair position.
 
 ## 0.1.0-alpha.1 (2026-12-07)
 

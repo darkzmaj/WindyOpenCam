@@ -17,14 +17,20 @@ secrets, which the app creates on first save.
 Lock decision in this mode (`Presence::step`, leave-only branch):
 
 - Any detected face, recognised or not, at any angle, means "someone is there".
-- On frames without a face, a person detector (NanoDet-Plus, COCO "person",
-  `woc-vision::person`, threshold 0.2) checks whether anybody is in view. It
-  also finds people turned away, bent over or looking down.
-- Lock (`Reason::Absent`) only when neither a face nor a person has been
-  detected on any frame for `no_face_ms`. A single frame with a face or a
-  person restarts the timer. The pipeline reports this to the presence
-  monitor as `seat_change` 1.0 (nobody) or 0.0 (someone). Without the person
-  model it never locks.
+- Chair rule. The chair position (`seat_x`) and the seated face height are
+  learned from the face while you sit (smoothed, no setup step).
+- If the face was last seen leaving upwards (touching the top edge after
+  rising, or at least 0.2 above the seated position, at about the same size),
+  you stood up: nobody at the chair, even if your body is still in view.
+- Otherwise, on frames without a face, someone is at the chair if
+  PP-HumanSeg (`woc-vision::segment`) marks at least 15% of the strip
+  `seat_x +- 0.15` as human, or a NanoDet person box with score >= 0.5 spans
+  `seat_x`. Before the chair is learned, any person with score >= 0.2 counts.
+- Lock (`Reason::Absent`) only when nobody has been at the chair on any frame
+  for `no_face_ms`. A single frame with a face or someone at the chair
+  restarts the timer. The pipeline reports this to the presence monitor as
+  `seat_change` 1.0 (nobody) or 0.0 (someone). If no detector ran, it never
+  locks.
 - Every other lock reason (rear-facing, intruder, uncertainty, unverified
   unlock) is suppressed.
 - After a session unlock, nothing locks until a face has been seen
@@ -32,7 +38,10 @@ Lock decision in this mode (`Presence::step`, leave-only branch):
 - A watchdog exits the service (code 3) if the main loop stalls for 15 s
   (Media Foundation reads can hang). SCM failure actions restart it.
 
-Why a person detector: the earlier image-change signal on a face-derived
+Why the chair rule: on the owner's PC the camera still sees the owner
+standing beside the desk, as strongly as when seated (person score about 0.7,
+and segmentation marked 25-50% of the frame as human). "Nobody in view" never
+happened, so nothing locked. Why a person detector: the earlier image-change signal on a face-derived
 region read 0.45-0.65 while the owner sat with the head turned or bent over,
 overlapping the 0.6-0.7 seen after leaving, which caused both missed locks and
 false locks. In a 75 s live test the person detector saw the seated owner on

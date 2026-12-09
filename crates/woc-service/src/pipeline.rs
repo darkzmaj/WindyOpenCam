@@ -11,7 +11,8 @@ use woc_core::identity::best_similarity;
 use woc_core::presence::{Assessment, FaceObs, Observation, PresenceMonitor};
 use woc_core::secrets::ServiceSecrets;
 use woc_vision::hand::{Hand, HandDetector};
-use woc_vision::person::PersonDetector;
+use woc_vision::person::{Person, PersonDetector};
+use woc_vision::segment::Segmenter;
 use woc_vision::{block_grid, estimate_pose, skin_ratio, Detector, Face, Recognizer, RgbImage};
 
 pub const DETECT_W: u32 = 320;
@@ -24,6 +25,47 @@ const WEAK_SCORE: f32 = 0.05;
 /// Person detector threshold. Low on purpose: a doubtful person counts as
 /// someone being there, so the error is a late lock, never a wrong one.
 const PERSON_SCORE: f32 = 0.2;
+/// Chair rule (leave-only mode). The chair is where the face was seen while
+/// seated (`seat_x`, the face centre). Without a face, someone is at the chair
+/// if people cover at least SEG_MIN of the strip seat_x +- SEAT_HALF, or a
+/// person box with score >= PERSON_STRONG spans seat_x. A person beside the
+/// desk or a weak person-like shape (an empty chair) does not count.
+const SEAT_HALF: f32 = 0.15;
+const SEG_MIN: f32 = 0.15;
+const PERSON_STRONG: f32 = 0.5;
+/// Smoothing of the seated face position/size per frame with a face.
+const SEAT_EMA: f32 = 0.05;
+/// Standing up: the face was last seen touching the top edge (top <= TOP_EDGE)
+/// or at least RISE above the seated face centre, and not bigger than
+/// STAND_MAX_GROW times the seated face height (leaning towards the camera
+/// makes it bigger).
+const TOP_EDGE: f32 = 0.03;
+const RISE: f32 = 0.2;
+const STAND_MAX_GROW: f32 = 1.2;
+
+/// Chair-rule decision for a frame without a face: Some(true) someone at the
+/// chair, Some(false) nobody, None when no detector ran (never lock).
+fn at_chair(seat_x: Option<f32>, hits: Option<Vec<Person>>, seg: Option<f32>) -> Option<bool> {
+    if hits.is_none() && seg.is_none() {
+        return None;
+    }
+    let person = hits.unwrap_or_default().iter().any(|p| match seat_x {
+        // Chair not learned yet: any person counts (old behaviour, no false locks).
+        None => p.score >= PERSON_SCORE,
+        Some(x) => p.score >= PERSON_STRONG && p.bbox[0] <= x && x <= p.bbox[0] + p.bbox[2],
+    });
+    Some(person || seg.is_some_and(|f| f >= SEG_MIN))
+}
+
+/// Did the face leave upwards (standing up)? `last` is the last face box,
+/// `seat` the smoothed seated face centre y and height.
+fn stood_up(last: [f32; 4], seat: Option<(f32, f32)>) -> bool {
+    let Some((y, h)) = seat else { return false };
+    let cy = last[1] + last[3] / 2.0;
+    // The top-edge case still needs a rise, so a face that sits near the top
+    // anyway (a missed frame) is not mistaken for standing up.
+    last[3] <= h * STAND_MAX_GROW && ((last[1] <= TOP_EDGE && cy <= y - 0.05) || cy <= y - RISE)
+}
 
 pub struct Pipeline {
     det: Detector,
@@ -44,8 +86,20 @@ pub struct Pipeline {
     /// Leave-only mode: "is anybody in view" when no face is found (side,
     /// back, bent over). Without the model, leave-only never locks.
     person: Option<PersonDetector>,
-    /// Best person score of the last frame the person detector ran on (logs).
-    pub person_score: Option<f32>,
+    /// Top person detections of the last frame the detector ran on (logs);
+    /// None when it did not run.
+    pub person_hits: Option<Vec<Person>>,
+    segmenter: Option<Segmenter>,
+    /// Human share of the chair strip in the last frame segmented (logs).
+    pub human_frac: Option<f32>,
+    /// Learned chair position: smoothed face centre x (normalised).
+    pub seat_x: Option<f32>,
+    /// Smoothed seated face centre y and height (normalised).
+    seat_y: Option<(f32, f32)>,
+    /// Last face box seen (normalised x, y, w, h).
+    last_face: Option<[f32; 4]>,
+    /// The face left upwards (stood up); cleared by the next face.
+    pub stood_up: bool,
 }
 
 /// Extra per-frame details for diagnostics (no image data).
@@ -80,6 +134,8 @@ impl Pipeline {
         .ok();
         let person =
             PersonDetector::load(&models.join("object_detection_nanodet_2022nov.onnx")).ok();
+        let segmenter =
+            Segmenter::load(&models.join("human_segmentation_pphumanseg_2023mar.onnx")).ok();
         let templates = secrets
             .map(|s| s.owner_templates.clone())
             .unwrap_or_default();
@@ -101,7 +157,13 @@ impl Pipeline {
             last_grid: Vec::new(),
             present_grid: None,
             person,
-            person_score: None,
+            person_hits: None,
+            segmenter,
+            human_frac: None,
+            seat_x: None,
+            seat_y: None,
+            last_face: None,
+            stood_up: false,
             last_embed_ms: None,
             auth_verified: None,
         })
@@ -271,6 +333,26 @@ impl Pipeline {
     }
 
     /// Analyses one frame (packed RGB8). `camera_ok=false` frames carry no data.
+    /// Chair rule for a frame without a face: Some(0.0) someone at the chair,
+    /// Some(1.0) nobody, None when no detector ran.
+    fn chair(&mut self, img: &RgbImage) -> Option<f32> {
+        let hits = self.person.as_ref().and_then(|d| {
+            let mut hits = d.detect(img, PERSON_SCORE).ok()?;
+            hits.truncate(3);
+            self.person_hits = Some(hits.clone());
+            Some(hits)
+        });
+        let (x0, x1) = self
+            .seat_x
+            .map_or((0.0, 1.0), |x| (x - SEAT_HALF, x + SEAT_HALF));
+        let seg = self.segmenter.as_ref().and_then(|s| {
+            let f = s.human_fraction(img, x0, x1).ok()?;
+            self.human_frac = Some(f);
+            Some(f)
+        });
+        at_chair(self.seat_x, hits, seg).map(|here| if here { 0.0 } else { 1.0 })
+    }
+
     pub fn observe(
         &mut self,
         rgb: &[u8],
@@ -376,23 +458,42 @@ impl Pipeline {
         // Without calibration the empty-seat model is unknown: report present
         // (absence detection disabled) rather than risk false locks.
         let (body_presence, seat_change) = if cfg.presence.leave_only {
-            // Leave-only mode: lock only when nobody at all is in view. A face
-            // means someone is there; otherwise ask the person detector, which
-            // also sees people turned away, bent over or looking down. The
-            // presence monitor reads seat_change >= gone_change as "nobody".
-            self.person_score = None;
-            let nobody = if !obs_faces.is_empty() {
+            // Leave-only mode (chair rule): a face means someone is there.
+            // If the face left upwards, the owner stood up: nobody at the chair
+            // even if still in view. Otherwise ask the person detector and the
+            // segmenter about the chair strip (see at_chair). The presence
+            // monitor reads seat_change >= gone_change as "nobody".
+            self.person_hits = None;
+            self.human_frac = None;
+            let nobody = if let Some(f) = obs_faces
+                .iter()
+                .max_by(|a, b| (a.bbox[2] * a.bbox[3]).total_cmp(&(b.bbox[2] * b.bbox[3])))
+            {
+                let b = f.bbox;
+                if b.iter().all(|v| v.is_finite()) {
+                    let ema = |s: f32, v: f32| s + SEAT_EMA * (v - s);
+                    let (cx, cy) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
+                    self.seat_x = Some(self.seat_x.map_or(cx, |s| ema(s, cx)));
+                    self.seat_y = Some(
+                        self.seat_y
+                            .map_or((cy, b[3]), |(y, h)| (ema(y, cy), ema(h, b[3]))),
+                    );
+                    self.last_face = Some(b);
+                }
+                self.stood_up = false;
                 Some(0.0)
+            } else if let Some(b) = self.last_face.take() {
+                // First frame without a face: did it leave upwards?
+                self.stood_up = stood_up(b, self.seat_y);
+                if self.stood_up {
+                    Some(1.0)
+                } else {
+                    self.chair(&img)
+                }
+            } else if self.stood_up {
+                Some(1.0)
             } else {
-                self.person.as_ref().and_then(|d| {
-                    let best = d
-                        .detect(&img, PERSON_SCORE)
-                        .ok()?
-                        .first()
-                        .map_or(0.0, |p| p.score);
-                    self.person_score = Some(best);
-                    Some(if best >= PERSON_SCORE { 0.0 } else { 1.0 })
-                })
+                self.chair(&img)
             };
             (1.0, nobody)
         } else {
@@ -466,5 +567,62 @@ fn box_iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
         inter / uni
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(score: f32, bbox: [f32; 4]) -> Person {
+        Person { bbox, score }
+    }
+
+    #[test]
+    fn chair_rule_on_recorded_boxes() {
+        let seat = Some(0.5);
+        // Standing beside the desk (recorded 2026-12-09): strong box off to the
+        // right, weak shapes over the chair, no human pixels at the chair.
+        let standing = vec![
+            p(0.72, [0.65, 0.31, 0.35, 0.68]),
+            p(0.30, [0.25, 0.01, 0.74, 0.96]),
+        ];
+        assert_eq!(at_chair(seat, Some(standing.clone()), Some(0.02)), Some(false));
+        assert_eq!(at_chair(seat, Some(standing), None), Some(false));
+        // Seated, bent over: strong box over the chair, or human pixels there.
+        let bent = vec![p(0.52, [0.18, 0.36, 0.72, 0.63])];
+        assert_eq!(at_chair(seat, Some(bent), Some(0.0)), Some(true));
+        let weak_bent = vec![p(0.26, [0.02, 0.04, 0.74, 0.96])];
+        assert_eq!(at_chair(seat, Some(weak_bent), Some(0.40)), Some(true));
+        // Chair not learned yet: any person counts (never a false lock).
+        let weak = vec![p(0.25, [0.69, 0.01, 0.31, 0.80])];
+        assert_eq!(at_chair(None, Some(weak), Some(0.0)), Some(true));
+        // No detector ran: unknown, never counts as nobody.
+        assert_eq!(at_chair(seat, None, None), None);
+        assert_eq!(at_chair(seat, Some(vec![]), Some(0.0)), Some(false));
+    }
+}
+
+#[cfg(test)]
+mod stand_tests {
+    use super::*;
+
+    #[test]
+    fn standing_up_vs_bending_and_leaning() {
+        let seat = Some((0.40, 0.25)); // seated face centre y, height
+        // Rose out of the top edge, same size: stood up.
+        assert!(stood_up([0.6, 0.0, 0.15, 0.22], seat));
+        // Rose well above the seated position: stood up.
+        assert!(stood_up([0.6, 0.05, 0.15, 0.2], seat));
+        // Bent down / looked down: face lower.
+        assert!(!stood_up([0.6, 0.5, 0.15, 0.25], seat));
+        // Turned the head at the usual height.
+        assert!(!stood_up([0.6, 0.28, 0.1, 0.24], seat));
+        // Leaned in towards the camera: bigger face, even at the top edge.
+        assert!(!stood_up([0.5, 0.0, 0.3, 0.4], seat));
+        // Face normally near the top: a missed frame there is not standing up.
+        assert!(!stood_up([0.6, 0.0, 0.15, 0.22], Some((0.12, 0.25))));
+        // Seated position not learned yet: never.
+        assert!(!stood_up([0.6, 0.0, 0.15, 0.22], None));
     }
 }

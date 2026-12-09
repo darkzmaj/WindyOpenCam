@@ -35,6 +35,7 @@ $Models = @{
     "palm_detection_mediapipe_2023feb.onnx" = "78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c"
     "handpose_estimation_mediapipe_2023feb.onnx" = "db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c"
     "object_detection_nanodet_2022nov.onnx" = "4b82da9944b88577175ee23a459dce2e26e6e4be573def65b1055dc2d9720186"
+    "human_segmentation_pphumanseg_2023mar.onnx" = "552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24"
 }
 
 foreach ($f in "woc-service.exe", "woc-agent.exe", "woc-admin.exe", "woc-gui.exe") {

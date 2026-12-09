@@ -516,13 +516,30 @@ mod svc {
                 || (!assessment.owner_visible && last_seat_log.elapsed() >= Duration::from_secs(1))
             {
                 log.log(&format!(
-                    "state {:?} body={} owner={} faces={last_faces} seat_change={seat} person={}",
+                    "state {:?} body={} owner={} faces={last_faces} seat_change={seat} seat_x={} stood={} seg={} person={}",
                     assessment.state,
                     assessment.body_present,
                     assessment.owner_visible,
+                    pipeline.seat_x.map_or("-".into(), |x| format!("{x:.2}")),
+                    pipeline.stood_up,
                     pipeline
-                        .person_score
-                        .map_or("-".into(), |d| format!("{d:.2}"))
+                        .human_frac
+                        .map_or("-".into(), |f| format!("{f:.3}")),
+                    pipeline.person_hits.as_ref().map_or("-".into(), |h| {
+                        if h.is_empty() {
+                            return "0.00".into();
+                        }
+                        h.iter()
+                            .map(|p| {
+                                let b = p.bbox;
+                                format!(
+                                    "{:.2}@{:.2},{:.2},{:.2},{:.2}",
+                                    p.score, b[0], b[1], b[2], b[3]
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
                 ));
                 last_state = Some(assessment.state);
                 last_seat_log = Instant::now();
