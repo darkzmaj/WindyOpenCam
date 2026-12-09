@@ -1,6 +1,20 @@
 # Status and development tracker
 
-Last updated: 2026-12-07. Version 0.1.0-alpha.1 (early alpha).
+Last updated: 2026-12-09. Version 0.1.0-alpha.1 (early alpha).
+
+## Unreleased (2026-12-09): chair rule
+
+- The owner stays in the camera's view when standing beside the desk, so
+  "no person in view" never fired. Now: lock when the owner leaves the chair.
+- Standing up: the last face before it vanished left through the top of the
+  picture (or rose well above the learned seated height) without growing, and
+  then no face for about 3 s. Leaning in (face grows) and bending or looking
+  down (face drops) do not count.
+- Otherwise: no human at the chair for about 3 s, where "at the chair" means
+  PP-HumanSeg covers at least 15% of a strip around the learned chair position,
+  or a strong person box (score 0.5 or more) spans it.
+- Unit tests use person boxes and face positions recorded on the owner's PC.
+  **Not yet confirmed live** with the installed service.
 
 ## Unreleased (2026-12-08): person detection
 

@@ -74,8 +74,12 @@ Windows sign-in always keeps working, so you can always unlock.
   SmartScreen may warn you.
 - About 125 MB installed: four exes of 15-20 MB each plus about 49 MB of
   models. Some of the models are unused in this simple mode; this will shrink later.
-- While no face is visible, the person detector runs on every frame (about
-  32 ms each on the test PC, so up to about half of one CPU core at 15 fps).
+- Locks when you leave your chair, even if the camera still sees you beside the
+  desk: either your face leaves through the top of the picture (you stood up),
+  or nothing human is at your chair for about 3 s. The chair position is learned
+  from your face while you sit; there is no setup.
+- While no face is visible, the person and body-outline detectors run on every
+  frame (about 32 ms each on the test PC, so up to about one CPU core at 15 fps).
 - English only.
 
 ## For developers
